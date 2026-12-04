@@ -342,6 +342,7 @@ static FFlagDef ActorFlagDefs[]=
 	DEFINE_PROTECTED_FLAG(MF9, ISPUFF, AActor, flags9), //[AA] was spawned by SpawnPuff
 	DEFINE_FLAG(MF9, FORCESECTORDAMAGE, AActor, flags9),
 	DEFINE_FLAG(MF9, NOAUTOOFFSKULLFLY, AActor, flags9),
+	DEFINE_FLAG(MF9, COMPATSOULCOUNT, AActor, flags9),
 	// Selaco flags (GZSelaco had ABSDAMAGE, HITSCANTHRU and PRECACHEALWAYS in flags8)
 	DEFINE_FLAG(MF9, MASTERLIGHTPROBES, AActor, flags9),
 	DEFINE_FLAG(MF9, ABSDAMAGE, AActor, flags9),

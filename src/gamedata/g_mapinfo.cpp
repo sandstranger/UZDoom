@@ -1863,6 +1863,12 @@ struct MapInfoFlagHandler
 	EMIType type;
 	uint32_t data1, data2;
 }
+
+// Flags intentionally not handled (because they are not in MAPINFO):
+// - COMPATF_WALLRUN 
+// - COMPATF_HITSCAN
+// - COMPATF2_TRANSFERSECRET 
+// - COMPATF2_FDTELEPORT
 MapFlagHandlers[] =
 {
 	{ "nointermission",					MITYPE_SETFLAG,	LEVEL_NOINTERMISSION, 0 },
@@ -2015,6 +2021,13 @@ MapFlagHandlers[] =
 	{ "compat_noacsargcheck",			MITYPE_COMPATFLAG, 0, COMPATF2_NOACSARGCHECK },
 	{ "compat_novdolllockmsg",			MITYPE_COMPATFLAG, 0, COMPATF2_NOVDOLLLOCKMSG },
 	{ "compat_emulatemikoportals",		MITYPE_COMPATFLAG, 0, COMPATF2_EMULATEMIKOPORTALS },
+	{ "compat_nosoulceilbounce",		MITYPE_COMPATFLAG, 0, COMPATF2_NOSOULCEILBOUNCE },
+	{ "compat_hitscanswitches",			MITYPE_COMPATFLAG, 0, COMPATF2_HITSCANSWITCHES },
+	{ "compat_monsterprojlines",		MITYPE_COMPATFLAG, 0, COMPATF2_MONSTERPROJLINES },
+	{ "compat_infinitemelee",			MITYPE_COMPATFLAG, 0, COMPATF2_INFINITEMELEE },
+	{ "compat_boomuseblocking",			MITYPE_COMPATFLAG, 0, COMPATF2_BOOMUSEBLOCKING },
+	{ "compat_boomscrollstrict",		MITYPE_COMPATFLAG, 0, COMPATF2_BOOMSCROLLSTRICT },
+	{ "compat_nocountlost",				MITYPE_COMPATFLAG, 0, COMPATF2_NOCOUNTLOST },
 
 	{ "cd_start_track",					MITYPE_EATNEXT,	0, 0 },
 	{ "cd_end1_track",					MITYPE_EATNEXT,	0, 0 },
@@ -2796,12 +2809,13 @@ void G_ParseMapInfo(FString basemapinfo)
 			if (comp >= 0)
 			{
 				auto complvl = fileSystem.ReadFile(comp);
-				wishlevel    = complvl.string();
+				wishlevel    = FString(complvl.string(), complvl.size());
+				wishlevel.StripLeftRight();
 
-				if (wishlevel.CompareNoCase("vanilla"))	level = COMPLVL_VANILLA;
-				else if (wishlevel.CompareNoCase("boom"))	level = COMPLVL_BOOM;
-				else if (wishlevel.CompareNoCase("mbf"))	level = COMPLVL_MBF;
-				else if (wishlevel.CompareNoCase("mbf21"))	level = COMPLVL_MBF21;
+				if (wishlevel.CompareNoCase("vanilla") == 0)	level = COMPLVL_VANILLA;
+				else if (wishlevel.CompareNoCase("boom") == 0)	level = COMPLVL_BOOM;
+				else if (wishlevel.CompareNoCase("mbf") == 0)	level = COMPLVL_MBF;
+				else if (wishlevel.CompareNoCase("mbf21") == 0)	level = COMPLVL_MBF21;
 			}
 		}
 
@@ -2815,7 +2829,8 @@ void G_ParseMapInfo(FString basemapinfo)
 				         COMPATF_LIMITPAIN | COMPATF_INVISIBILITY | COMPATF_VILEGHOSTS;
 
 				flags2 = COMPATF2_FLOORMOVE | COMPATF2_EXPLODE1 | COMPATF2_POINTONLINE | COMPATF2_EMULATEMIKOPORTALS |
-			             COMPATF2_RESERVEDLINEFLAG;
+				         COMPATF2_RESERVEDLINEFLAG | COMPATF2_HITSCANSWITCHES | COMPATF2_MONSTERPROJLINES |
+				         COMPATF2_INFINITEMELEE | COMPATF2_NOSOULCEILBOUNCE;
 				break;
 			case COMPLVL_BOOM:
 				Printf("Applied Boom compatibility level.\n");
@@ -2823,7 +2838,9 @@ void G_ParseMapInfo(FString basemapinfo)
 				         COMPATF_MASKEDMIDTEX | COMPATF_INVISIBILITY;
 
 				flags2 = COMPATF2_EXPLODE1 | COMPATF2_POINTONLINE | COMPATF2_EMULATEMIKOPORTALS |
-			             COMPATF2_TRANSFERSECRET | COMPATF2_RESERVEDLINEFLAG;
+				         COMPATF2_TRANSFERSECRET | COMPATF2_RESERVEDLINEFLAG | COMPATF2_HITSCANSWITCHES |
+				         COMPATF2_MONSTERPROJLINES | COMPATF2_INFINITEMELEE | COMPATF2_BOOMUSEBLOCKING |
+				         COMPATF2_BOOMSCROLLSTRICT | COMPATF2_NOSOULCEILBOUNCE;
 				break;
 			case COMPLVL_MBF:
 				Printf("Applied MBF compatibility level.\n");
@@ -2832,15 +2849,20 @@ void G_ParseMapInfo(FString basemapinfo)
 				         COMPATF_INVISIBILITY;
 
 				flags2 = COMPATF2_EXPLODE1 | COMPATF2_AVOID_HAZARDS | COMPATF2_STAYONLIFT | COMPATF2_POINTONLINE |
-			             COMPATF2_TRANSFERSECRET | COMPATF2_RESERVEDLINEFLAG;
+				         COMPATF2_TRANSFERSECRET | COMPATF2_RESERVEDLINEFLAG | COMPATF2_HITSCANSWITCHES |
+				         COMPATF2_MONSTERPROJLINES | COMPATF2_INFINITEMELEE | COMPATF2_BOOMUSEBLOCKING |
+				         COMPATF2_BOOMSCROLLSTRICT | COMPATF2_NOSOULCEILBOUNCE | COMPATF2_EMULATEMIKOPORTALS;
 				break;
 			case COMPLVL_MBF21:
 				Printf("Applied MBF21 compatibility level.\n");
 				flags1 = COMPATF_TRACE | COMPATF_SOUNDTARGET | COMPATF_BOOMSCROLL | COMPATF_MISSILECLIP |
-				         COMPATF_MUSHROOM | COMPATF_MASKEDMIDTEX | COMPATF_INVISIBILITY;
+				         COMPATF_CROSSDROPOFF | COMPATF_MUSHROOM | COMPATF_MBFMONSTERMOVE | COMPATF_NOBLOCKFRIENDS |
+				         COMPATF_MASKEDMIDTEX | COMPATF_INVISIBILITY;
 
 				flags2 = COMPATF2_EXPLODE1 | COMPATF2_AVOID_HAZARDS | COMPATF2_STAYONLIFT | COMPATF2_POINTONLINE |
-			             COMPATF2_TRANSFERSECRET | COMPATF2_RESERVEDLINEFLAG;
+				         COMPATF2_TRANSFERSECRET | COMPATF2_RESERVEDLINEFLAG | COMPATF2_HITSCANSWITCHES |
+				         COMPATF2_MONSTERPROJLINES | COMPATF2_INFINITEMELEE | COMPATF2_BOOMUSEBLOCKING |
+				         COMPATF2_BOOMSCROLLSTRICT | COMPATF2_EMULATEMIKOPORTALS;
 				break;
 		}
 	}
@@ -2862,6 +2884,16 @@ void G_ParseMapInfo(FString basemapinfo)
 	gamedefaults.compatmask |= flags1;
 	gamedefaults.compatflags2 |= flags2;
 	gamedefaults.compatmask2 |= flags2;
+	if (flags1 != 0 || flags2 != 0)
+	{
+		for (auto &lev : wadlevelinfos)
+		{
+			lev.compatflags |= flags1;
+			lev.compatmask |= flags1;
+			lev.compatflags2 |= flags2;
+			lev.compatmask2 |= flags2;
+		}
+	}
 
 	static const char* mapinfonames[] = { "MAPINFO", "ZMAPINFO", "UMAPINFO", NULL };
 	int nindex;

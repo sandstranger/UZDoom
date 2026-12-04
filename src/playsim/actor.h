@@ -440,6 +440,7 @@ enum ActorFlag9
 	MF9_ISPUFF					= 0x00000040,	// [AA] Set on actors by P_SpawnPuff
 	MF9_FORCESECTORDAMAGE		= 0x00000080,	// [inkoalawetrust] Actor ALWAYS takes hurt floor damage if there's any. Even if the floor doesn't have SECMF_HURTMONSTERS.
 	MF9_NOAUTOOFFSKULLFLY		= 0x00000100,	// Don't automatically disable MF_SKULLFLY if velocity is 0.
+	MF9_COMPATSOULCOUNT			= 0x00000200,	// Lost Soul monster counting is governed by compat_nocountlost
 
 	// Selaco flags. GZSelaco had ABSDAMAGE, HITSCANTHRU and PRECACHEALWAYS in flags8 where UZDoom has no free bits left.
 	MF9_MASTERLIGHTPROBES		= 0x01000000,	// @Cockatrice - When calculating lightprobes, use the master's position instead of the actor position
@@ -703,6 +704,7 @@ struct FDropItem
 	FName Name;
 	int Probability;
 	int Amount;
+	bool NoModifyDrop;
 };
 
 enum EViewPosFlags // [MC] Flags for SetViewPos.
@@ -760,6 +762,8 @@ public:
 	int							 flags;
 	int							 overrideFlagsSet;
 	int							 overrideFlagsClear;
+	unsigned int				 cachedBoneFrame;
+	TArray<int>                  cachedBoneStartPos;
 
 	AnimInfo anims;
 
@@ -1026,10 +1030,7 @@ public:
 	}
 
 	// Check for monsters that count as kill but excludes all friendlies.
-	bool CountsAsKill() const
-	{
-		return (flags & MF_COUNTKILL) && !(flags & MF_FRIENDLY);
-	}
+	bool CountsAsKill() const;
 
 	// These also set CF_INTERPVIEW for players.
 	DAngle ClampPitch(DAngle p);
