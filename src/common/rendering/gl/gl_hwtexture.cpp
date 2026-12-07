@@ -28,6 +28,7 @@
 
 #include "gl_interface.h"
 #include "hw_cvars.h"
+#include "memstats.h"
 #include "gl_debug.h"
 #include "gl_renderer.h"
 #include "gl_renderstate.h"
@@ -44,7 +45,7 @@ EXTERN_CVAR(Int, gl_texture_etc2_transcode)
 namespace OpenGLRenderer
 {
 
-static int UploadForcedETC2(const unsigned char* bgra, int w, int h, bool mipmaps);
+static int UploadForcedETC2(const unsigned char* bgra, int w, int h, bool mipmaps, size_t *bytes = nullptr);
 
 TexFilter_s TexFilter[] = {
 	{GL_NEAREST,					GL_NEAREST,		false},
@@ -66,6 +67,51 @@ size_t FHardwareTexture::sLiveTextures = 0;
 size_t FHardwareTexture::sTextureBytes = 0;
 size_t FHardwareTexture::sTextureUploads = 0;
 
+// The GPU memory of this texture's levels: sTextureBytes (the GL renderer's statistics) and StatTextureBytes (memstats)
+void FHardwareTexture::TrackBytes(size_t bytes)
+{
+	sTextureBytes = sTextureBytes - mTrackedBytes + bytes;
+	StatTextureBytes.fetch_add((int64_t)bytes - (int64_t)mTrackedBytes, std::memory_order_relaxed);
+	mTrackedBytes = bytes;
+}
+
+//===========================================================================
+//
+// A world texture larger than gl_texture_maxsize (32-bit builds: 1024) at half the size until it fits: 2x2 pixels
+// averaged (1x2 / 2x1 at an odd edge), as the ETC2 encoder's mip levels. buffer then points into scaled.
+//
+//===========================================================================
+
+static void FitTextureSize(const unsigned char *&buffer, int &w, int &h, std::vector<uint8_t> &scaled)
+{
+	const int maxSize = gl_texture_maxsize;
+	if (buffer == nullptr || maxSize <= 0)
+		return;
+	std::vector<uint8_t> next;
+	while (w > maxSize || h > maxSize)
+	{
+		const int nw = std::max(1, w >> 1), nh = std::max(1, h >> 1);
+		next.resize((size_t)nw * nh * 4);
+		for (int y = 0; y < nh; y++)
+		{
+			const int y0 = std::min(y * 2, h - 1), y1 = std::min(y * 2 + 1, h - 1);
+			for (int x = 0; x < nw; x++)
+			{
+				const int x0 = std::min(x * 2, w - 1), x1 = std::min(x * 2 + 1, w - 1);
+				const uint8_t *a = buffer + ((size_t)y0 * w + x0) * 4, *b = buffer + ((size_t)y0 * w + x1) * 4;
+				const uint8_t *c = buffer + ((size_t)y1 * w + x0) * 4, *d = buffer + ((size_t)y1 * w + x1) * 4;
+				uint8_t *o = next.data() + ((size_t)y * nw + x) * 4;
+				for (int i = 0; i < 4; i++)
+					o[i] = (uint8_t)((a[i] + b[i] + c[i] + d[i] + 2) >> 2);
+			}
+		}
+		scaled.swap(next);
+		buffer = scaled.data();
+		w = nw;
+		h = nh;
+	}
+}
+
 //===========================================================================
 //
 //	Loads the texture image into the hardware
@@ -82,6 +128,15 @@ unsigned int FHardwareTexture::CreateTexture(unsigned char * buffer, int w, int 
 	int texformat = GL_RGBA8;// TexFormat[gl_texture_format];
 	bool deletebuffer=false;
 	bool noData = false;
+
+	// a world texture (mipmapped, 4 bytes, not a canvas or a lightmap) within gl_texture_maxsize
+	std::vector<uint8_t> scaled;
+	if (mipmap && glBufferID == 0 && !noGLSwizzle && (glTextureBytes == 0 || glTextureBytes == 4))
+	{
+		const unsigned char *pixels = buffer;
+		FitTextureSize(pixels, w, h, scaled);
+		buffer = const_cast<unsigned char *>(pixels);
+	}
 
 	/*
 	if (forcenocompression)
@@ -189,8 +244,9 @@ unsigned int FHardwareTexture::CreateTexture(unsigned char * buffer, int w, int 
 
 	// Forced ETC2: the textures with data (not the copies and render targets, the 1 byte ones, Selaco's lightmaps)
 	int etc2Levels = 0;
+	size_t etc2Bytes = 0;
 	if (firstCall && glBufferID == 0 && !noData && !noGLSwizzle && (glTextureBytes == 0 || glTextureBytes == 4))
-		etc2Levels = UploadForcedETC2(buffer, rw, rh, mipmap && TexFilter[gl_texture_filter].mipmapping && !forcenofilter);
+		etc2Levels = UploadForcedETC2(buffer, rw, rh, mipmap && TexFilter[gl_texture_filter].mipmapping && !forcenofilter, &etc2Bytes);
 
 	if (etc2Levels > 0)
 		;
@@ -203,8 +259,7 @@ unsigned int FHardwareTexture::CreateTexture(unsigned char * buffer, int w, int 
 		sTextureUploads++;
 		size_t bytes = size_t(rw) * size_t(rh) * size_t(glTextureBytes >= 1 && glTextureBytes <= 4 ? glTextureBytes : 4);
 		if (mipmap && TexFilter[gl_texture_filter].mipmapping) bytes += bytes / 3;
-		sTextureBytes = sTextureBytes - mTrackedBytes + bytes;
-		mTrackedBytes = bytes;
+		TrackBytes(etc2Levels > 0 ? etc2Bytes : bytes);
 	}
 
 	if (deletebuffer && buffer) free(buffer);
@@ -276,6 +331,7 @@ bool FHardwareTexture::SwapToLoadedImage() {
 
 		glTexID = glInfo.glTexID;
 		sLiveTextures++;	// (the destructor counts it down again)
+		TrackBytes(glInfo.bytes);
 		glTextureBytes = glInfo.glTextureBytes;
 		mipmapped = glInfo.mipmapped;
 		forcenofilter = glInfo.forcenofilter;
@@ -328,7 +384,7 @@ static inline uint32_t GetFormatBlockSize(int format) {
 //
 //===========================================================================
 
-static int UploadForcedETC2(const unsigned char* bgra, int w, int h, bool mipmaps)
+static int UploadForcedETC2(const unsigned char* bgra, int w, int h, bool mipmaps, size_t *bytes)
 {
 	if (!BCT_Available() || !gl.texetc2 || bgra == nullptr || w <= 0 || h <= 0 ||
 		!((gl.esversion > 0 && ETC2Cache::ForceAll()) || gl_texture_etc2_transcode == 1))
@@ -348,6 +404,7 @@ static int UploadForcedETC2(const unsigned char* bgra, int w, int h, bool mipmap
 		lh = std::max(1, lh >> 1);
 	}
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, levels - 1);
+	if (bytes) *bytes = pos;
 	if (gl.esversion > 0)
 	{
 		// the ETC2 data is in RGBA order: no red / blue swizzle
@@ -381,9 +438,38 @@ int PrepareCompressedUpload(unsigned char* buffer, size_t totalSize, int w, int 
 	return BCT_ETC2Format(format);
 }
 
+int SkipCompressedLevels(unsigned char *&buffer, size_t &totalSize, int &w, int &h, int &numMips, int format, int skip)
+{
+	const size_t blockSize = GetFormatBlockSize(format);
+	auto levelBytes = [blockSize](int lw, int lh) { return (size_t)std::max(1, (lw + 3) / 4) * std::max(1, (lh + 3) / 4) * blockSize; };
+	int skipped = 0;
+	while (skipped < skip && numMips > 1 && levelBytes(w, h) < totalSize)
+	{
+		const size_t size = levelBytes(w, h);
+		buffer += size;
+		totalSize -= size;
+		w = std::max(1, w >> 1);
+		h = std::max(1, h >> 1);
+		numMips--;
+		skipped++;
+	}
+	return skipped;
+}
+
 // Add a BC7 compressed texture and mipmaps
-unsigned int FHardwareTexture::BackgroundCreateCompressedTexture(GLsync* fence, unsigned char* buffer, uint32_t dataSize, uint32_t totalSize, int w, int h, int format, int texunit, int numMips, const char* name, bool forceNoMips, bool allowQualityReduction) {
+unsigned int FHardwareTexture::BackgroundCreateCompressedTexture(GLsync* fence, unsigned char* buffer, uint32_t dataSize, uint32_t totalSize, int w, int h, int format, int texunit, int numMips, const char* name, bool forceNoMips, bool allowQualityReduction, bool world) {
 	int rh, rw;
+	// The levels left out (gl_texture_quality, gl_texture_maxsize) before the transcode: only the rest is made and
+	// uploaded, from level 0
+	{
+		size_t chainSize = totalSize;
+		if (SkipCompressedLevels(buffer, chainSize, w, h, numMips, format,
+			hw_TextureSkipLevels(w, h, numMips, allowQualityReduction, world && numMips > 1 && !forceNoMips)) > 0)
+		{
+			totalSize = (uint32_t)chainSize;
+			dataSize = (uint32_t)((size_t)std::max(1, (w + 3) / 4) * std::max(1, (h + 3) / 4) * GetFormatBlockSize(format));
+		}
+	}
 	format = PrepareCompressedUpload(buffer, totalSize, w, h, numMips, format);
 	uint32_t blockSize = GetFormatBlockSize(format);
 
@@ -417,15 +503,17 @@ unsigned int FHardwareTexture::BackgroundCreateCompressedTexture(GLsync* fence, 
 
 	uint32_t mipWidth = w, mipHeight = h;
 	size_t mipSize = dataSize, dataPos = 0;
-	const int startMip = hw_TextureSkipLevels(w, h, numMips, allowQualityReduction, mipmap);
+	const int startMip = 0;	// (the levels left out are gone from the buffer already)
 	int mipCnt = 0, maxMips = mipmap ? numMips - startMip : 1;
 
+	size_t uploaded = 0;
 	for (uint32_t x = 0; x < numMips && mipCnt < maxMips; x++) {
 		if (mipSize == 0 || totalSize - dataPos < mipSize)
 			break;
 
 		if (x >= startMip) {
 			mipCnt++;
+			uploaded += mipSize;
 			if (x == startMip) {
 				// Base texture
 				glCompressedTexImage2D(GL_TEXTURE_2D, 0, format, mipWidth, mipHeight, 0, mipSize, buffer + dataPos);
@@ -456,6 +544,7 @@ unsigned int FHardwareTexture::BackgroundCreateCompressedTexture(GLsync* fence, 
 	if (texunit > 0) glActiveTexture(GL_TEXTURE0);
 
 	glInfo.mipmapped = true;	// Mark the texture as mipmapped regardless, so the generator is never asked to create mipmaps, which it cannot do on a compressed texture
+	glInfo.bytes = uploaded;
 
 
 	if (fence != nullptr) {
@@ -470,8 +559,19 @@ unsigned int FHardwareTexture::BackgroundCreateCompressedTexture(GLsync* fence, 
 }
 
 
-unsigned int FHardwareTexture::CreateCompressedTexture(unsigned char* buffer, uint32_t dataSize, uint32_t totalSize, int w, int h, int format, int texunit, int numMips, const char* name, bool forceNoMips, bool allowQualityReduction) {
+unsigned int FHardwareTexture::CreateCompressedTexture(unsigned char* buffer, uint32_t dataSize, uint32_t totalSize, int w, int h, int format, int texunit, int numMips, const char* name, bool forceNoMips, bool allowQualityReduction, bool world) {
 	int rh, rw;
+	// The levels left out (gl_texture_quality, gl_texture_maxsize) before the transcode: only the rest is made and
+	// uploaded, from level 0
+	{
+		size_t chainSize = totalSize;
+		if (SkipCompressedLevels(buffer, chainSize, w, h, numMips, format,
+			hw_TextureSkipLevels(w, h, numMips, allowQualityReduction, world && numMips > 1 && !forceNoMips)) > 0)
+		{
+			totalSize = (uint32_t)chainSize;
+			dataSize = (uint32_t)((size_t)std::max(1, (w + 3) / 4) * std::max(1, (h + 3) / 4) * GetFormatBlockSize(format));
+		}
+	}
 	format = PrepareCompressedUpload(buffer, totalSize, w, h, numMips, format);
 	uint32_t blockSize = GetFormatBlockSize(format);
 	
@@ -512,15 +612,17 @@ unsigned int FHardwareTexture::CreateCompressedTexture(unsigned char* buffer, ui
 
 	uint32_t mipWidth = w, mipHeight = h;
 	size_t mipSize = dataSize, dataPos = 0;
-	const int startMip = hw_TextureSkipLevels(w, h, numMips, allowQualityReduction, mipmap);
+	const int startMip = 0;	// (the levels left out are gone from the buffer already)
 	int mipCnt = 0, maxMips = mipmap ? numMips - startMip : 1;
 
+		size_t uploaded = 0;
 		for (uint32_t x = 0; x < numMips && mipCnt < maxMips; x++) {
 			if (mipSize == 0 || totalSize - dataPos < mipSize)
 				break;
 
 			if (x >= startMip) {
 				mipCnt++;
+				uploaded += mipSize;
 				if (x == startMip) {
 					// Base texture
 					glCompressedTexImage2D(GL_TEXTURE_2D, 0, format, mipWidth, mipHeight, 0, mipSize, buffer + dataPos);
@@ -549,6 +651,7 @@ unsigned int FHardwareTexture::CreateCompressedTexture(unsigned char* buffer, ui
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, mipCnt - 1);
 
 	mipmapped = true; // Mark the texture as mipmapped regardless, so the generator is never asked to create mipmaps, which it cannot do on a compressed texture
+	TrackBytes(uploaded);
 
 	if (texunit > 0) glActiveTexture(GL_TEXTURE0);
 	else if (texunit == -1) glBindTexture(GL_TEXTURE_2D, textureBinding);
@@ -567,6 +670,15 @@ unsigned int FHardwareTexture::BackgroundCreateTexture(GLsync* fence, unsigned c
 	int rh, rw;
 	int texformat = GL_RGBA8;
 	bool deletebuffer = false;
+
+	// a world texture within gl_texture_maxsize (see CreateTexture)
+	std::vector<uint8_t> scaled;
+	if (mipmap && !indexed && !forceNoMips)
+	{
+		const unsigned char *pixels = buffer;
+		FitTextureSize(pixels, w, h, scaled);
+		buffer = const_cast<unsigned char *>(pixels);
+	}
 
 	glGetError();
 	
@@ -627,9 +739,16 @@ unsigned int FHardwareTexture::BackgroundCreateTexture(GLsync* fence, unsigned c
 
 
 	// Forced ETC2 (see UploadForcedETC2)
-	const int etc2Levels = indexed ? 0 : UploadForcedETC2(buffer, rw, rh, mipmap && TexFilter[gl_texture_filter].mipmapping && !forceNoMips);
+	size_t etc2Bytes = 0;
+	const int etc2Levels = indexed ? 0 : UploadForcedETC2(buffer, rw, rh, mipmap && TexFilter[gl_texture_filter].mipmapping && !forceNoMips, &etc2Bytes);
 	if (etc2Levels == 0)
+	{
 		glTexImage2D(GL_TEXTURE_2D, 0, texformat, rw, rh, 0, sourcetype, GL_UNSIGNED_BYTE, buffer);
+		glInfo.bytes = size_t(rw) * size_t(rh) * (indexed ? 1 : 4);
+		if (mipmap && TexFilter[gl_texture_filter].mipmapping && !forceNoMips) glInfo.bytes += glInfo.bytes / 3;
+	}
+	else
+		glInfo.bytes = etc2Bytes;
 
 	if (deletebuffer && buffer) free(buffer);
 
@@ -735,7 +854,7 @@ FHardwareTexture::~FHardwareTexture()
 	{
 		glDeleteTextures(1, &glTexID);
 		sLiveTextures--;
-		sTextureBytes -= mTrackedBytes;
+		TrackBytes(0);
 	}
 	if (glBufferID != 0) glDeleteBuffers(1, &glBufferID);
 }
@@ -853,7 +972,7 @@ bool FHardwareTexture::BindOrCreate(FTexture *tex, int texunit, int clampmode, i
 				return true;
 			}
 
-			unsigned int result = CreateCompressedTexture(pixelData, (uint32_t)dataSize, (uint32_t)totalSize, tex->GetWidth(), tex->GetHeight(), fmt, texunit, numMipLevels, "::BindOrCreate(Compressed)", noMips || forcenofilter, flags & CTF_ReduceQuality);
+			unsigned int result = CreateCompressedTexture(pixelData, (uint32_t)dataSize, (uint32_t)totalSize, tex->GetWidth(), tex->GetHeight(), fmt, texunit, numMipLevels, "::BindOrCreate(Compressed)", noMips || forcenofilter, flags & CTF_ReduceQuality, needmipmap);
 			free(pixelData);
 
 			if (result == 0) CreateInvalid(texunit);	// Too large for the hardware

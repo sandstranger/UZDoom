@@ -58,6 +58,7 @@
 
 #include "flatvertices.h"
 #include "hw_cvars.h"
+#include "bctranscode.h"
 #include "hw_batching.h"
 #include "gl_shader.h"
 #ifdef __ANDROID__
@@ -218,6 +219,7 @@ bool GlTexLoadThread::loadResource(GlTexLoadIn & input, GlTexLoadOut & output) {
 	const int buffHeight = src->GetHeight() + 2 * exx;
 	unsigned char* pixelData = nullptr;
 	size_t pixelDataSize = 0;
+	int uploadWidth = buffWidth, uploadHeight = buffHeight;	// (a compressed image without its levels left out)
 	
 	// TODO: Add memory checks
 
@@ -277,7 +279,22 @@ bool GlTexLoadThread::loadResource(GlTexLoadIn & input, GlTexLoadOut & output) {
 			// (the upload functions do it otherwise)
 			output.glFormat = src->getGLFormat();
 			if (!uploadPossible)
-				output.glFormat = PrepareCompressedUpload(pixelData, output.totalDataSize, buffWidth, buffHeight, numMipLevels, output.glFormat);
+			{
+				// The levels left out (gl_texture_quality, gl_texture_maxsize) go before the transcode: the main
+				// thread uploads the rest as it is
+				unsigned char *chain = pixelData;
+				size_t chainSize = output.totalDataSize;
+				if (SkipCompressedLevels(chain, chainSize, uploadWidth, uploadHeight, numMipLevels, output.glFormat,
+					hw_TextureSkipLevels(uploadWidth, uploadHeight, numMipLevels, input.flags.AllowQualityReduction, mipmap)) > 0)
+				{
+					memmove(pixelData, chain, chainSize);
+					output.totalDataSize = chainSize;
+					pixelDataSize = std::min(chainSize, (size_t)std::max(1, (uploadWidth + 3) / 4) * std::max(1, (uploadHeight + 3) / 4) *
+						(BCT_Kind(output.glFormat) == 1 ? 8 : 16));	// (BC1: 8 bytes a block)
+					output.mipLevels = numMipLevels;
+				}
+				output.glFormat = PrepareCompressedUpload(pixelData, output.totalDataSize, uploadWidth, uploadHeight, numMipLevels, output.glFormat);
+			}
 
 			if (uploadPossible) {
 				if (output.tex->BackgroundCreateCompressedTexture(&output.uploadFence, pixelData, (uint32_t)pixelDataSize, (uint32_t)output.totalDataSize, buffWidth, buffHeight, src->getGLFormat(), input.texUnit, numMipLevels, "GlTexLoadThread::loadResource(Compressed)", !allowMips, input.flags.AllowQualityReduction) <= 0) {
@@ -309,8 +326,8 @@ bool GlTexLoadThread::loadResource(GlTexLoadIn & input, GlTexLoadOut & output) {
 	delete input.params;
 
 	output.pixelsSize = pixelDataSize;
-	output.pixelW = buffWidth;
-	output.pixelH = buffHeight;
+	output.pixelW = uploadWidth;
+	output.pixelH = uploadHeight;
 	output.flags.CreateMips = mipmap && allowMips;
 
 	if (!uploadPossible) {
@@ -783,7 +800,7 @@ void OpenGLFrameBuffer::UpdateBackgroundCache(bool flush) {
 				// If we have pixels to upload, upload them here
 				if (loaded.pixels) {
 					if (loaded.imgSource->IsGPUOnly()) {
-						loaded.tex->BackgroundCreateCompressedTexture(&loaded.uploadFence, loaded.pixels, loaded.pixelsSize, loaded.totalDataSize, loaded.pixelW, loaded.pixelH, loaded.glFormat ? loaded.glFormat : loaded.imgSource->getGLFormat(), loaded.texUnit, loaded.mipLevels, "OpenGLFrameBuffer::UpdateBackgroundCache()", !loaded.flags.CreateMips, loaded.flags.AllowQualityReduction);
+						loaded.tex->BackgroundCreateCompressedTexture(&loaded.uploadFence, loaded.pixels, loaded.pixelsSize, loaded.totalDataSize, loaded.pixelW, loaded.pixelH, loaded.glFormat ? loaded.glFormat : loaded.imgSource->getGLFormat(), loaded.texUnit, loaded.mipLevels, "OpenGLFrameBuffer::UpdateBackgroundCache()", !loaded.flags.CreateMips, false, false);	// (the loader left the levels out)
 					}
 					else {
 						loaded.tex->BackgroundCreateTexture(&loaded.uploadFence, loaded.pixels, loaded.pixelW, loaded.pixelH, loaded.texUnit, loaded.flags.CreateMips, false, "OpenGLFrameBuffer::UpdateBackgroundCache()", !loaded.flags.CreateMips);

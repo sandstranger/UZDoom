@@ -50,6 +50,9 @@ namespace OpenGLRenderer
 
 // A BC compressed image the GPU cannot take transcoded in place to ETC2 (etcpak): returns the format to upload it in
 int PrepareCompressedUpload(unsigned char* buffer, size_t totalSize, int w, int h, int numMips, int format);
+// The first `skip` levels of a compressed chain (BC or ETC2) left out: buffer moves to the first level kept, the size,
+// dimensions and level count follow. Returns the levels left out (never the last one).
+int SkipCompressedLevels(unsigned char *&buffer, size_t &totalSize, int &w, int &h, int &numMips, int format, int skip);
 
 class FHardwareTexture : public IHardwareTexture
 {
@@ -77,13 +80,16 @@ private:
 		unsigned int glTexID = 0;
 		int glTextureBytes = 0;
 		bool mipmapped = false;
+		size_t bytes = 0;	// (its GPU memory, tracked once it is swapped in)
 	} glInfo; // Used to manage shared information between threads when loading
 
 	bool forcenofilter;
 
 	unsigned int glTexID = 0;
 	unsigned int glBufferID = 0;
-	size_t mTrackedBytes = 0;	// counted in sTextureBytes
+	size_t mTrackedBytes = 0;	// counted in sTextureBytes and StatTextureBytes
+
+	void TrackBytes(size_t bytes);
 	int glTextureBytes;
 	bool mipmapped = false;
 #ifdef ANDROID
@@ -114,8 +120,9 @@ public:
 	unsigned int CreateCompressedTexture(unsigned char* buffer, int w, int h, int texunit, bool mipmap, CompressionFormat format, const char* name) override;
 	void Finalize() { }
 	unsigned int BackgroundCreateTexture(GLsync* fence, unsigned char* buffer, int w, int h, int texunit, bool mipmap, bool indexed, const char* name, bool forceNoMips = false);
-	unsigned int BackgroundCreateCompressedTexture(GLsync *fence, unsigned char* buffer, uint32_t dataSize, uint32_t totalSize, int w, int h, int format, int texunit, int numMips, const char* name, bool forceNoMips = false, bool allowQualityReduction = false);
-	unsigned int CreateCompressedTexture(unsigned char* buffer, uint32_t dataSize, uint32_t totalSize, int w, int h, int format, int texunit, int numMips, const char* name, bool forceNoMips = false, bool allowQualityReduction = false);
+	// (world: a texture drawn in the world - mipmapped - is within gl_texture_maxsize)
+	unsigned int BackgroundCreateCompressedTexture(GLsync *fence, unsigned char* buffer, uint32_t dataSize, uint32_t totalSize, int w, int h, int format, int texunit, int numMips, const char* name, bool forceNoMips = false, bool allowQualityReduction = false, bool world = true);
+	unsigned int CreateCompressedTexture(unsigned char* buffer, uint32_t dataSize, uint32_t totalSize, int w, int h, int format, int texunit, int numMips, const char* name, bool forceNoMips = false, bool allowQualityReduction = false, bool world = true);
 	bool CreateCompressedMipmap(unsigned int glTexID, unsigned char* buffer, int mipLevel, int w, int h, int format, int32_t size, int texunit);
 	unsigned int GetTextureHandle()
 	{
