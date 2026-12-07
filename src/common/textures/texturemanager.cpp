@@ -45,6 +45,7 @@
 #include <chrono>
 #include <filesystem>
 #include <string>
+#include <unordered_map>
 #include <system_error>
 #include <typeinfo>
 #include <vector>
@@ -255,20 +256,45 @@ namespace
 		filePrefix = ScanHex(digest, 8) + "-";
 
 		MD5Context key;
-		ScanHashInt(key, ScanCacheVersion);
-		ScanHashString(key, GetGitHash());
+		ScanHashString(key, ResourceFilesKey(ScanCacheVersion).GetChars());
 		ScanHashInt(key, wadnum);
 		ScanHashInt(key, usefullnames);
-		ScanHashInt(key, fileSystem.GetNumEntries());
-		for (int i = 0; i < fileSystem.GetNumWads(); i++)
-		{
-			ScanHashFile(key, fileSystem.GetResourceFileFullName(i));
-			ScanHashInt(key, fileSystem.GetFirstEntry(i));
-			ScanHashInt(key, fileSystem.GetLastEntry(i));
-		}
 		key.Final(digest);
 		return M_GetCachePath(true) + "/texscan/" + filePrefix + ScanHex(digest, 8) + ".bin";
 	}
+
+	// The PNG/DDS headers GetImage read while a scan is recorded (ScanCaptureHook): the record needs no second read
+	std::unordered_map<int, std::vector<uint8_t>> ScanCapturedHeaders;
+
+	void ScanCaptureHeader(FImageSource *image, FileReader &data, int lumpnum)
+	{
+		const size_t bytes = image->ScanCacheType() != 0 ? image->ScanCacheHeaderBytes() : 0;
+		if (bytes == 0 || bytes > ScanCacheMaxHeader || (ptrdiff_t)bytes > data.GetLength()) return;
+		std::vector<uint8_t> header(bytes);
+		if (data.Seek(0, FileReader::SeekSet) == 0 && data.Read(header.data(), (ptrdiff_t)bytes) == (ptrdiff_t)bytes)
+			ScanCapturedHeaders[lumpnum] = std::move(header);
+	}
+}
+
+FString ResourceFilesKey(uint32_t cacheVersion)
+{
+	MD5Context key;
+	ScanHashInt(key, cacheVersion);
+	ScanHashString(key, GetGitHash());
+	ScanHashInt(key, fileSystem.GetNumEntries());
+	for (int i = 0; i < fileSystem.GetNumWads(); i++)
+	{
+		ScanHashFile(key, fileSystem.GetResourceFileFullName(i));
+		ScanHashInt(key, fileSystem.GetFirstEntry(i));
+		ScanHashInt(key, fileSystem.GetLastEntry(i));
+	}
+	uint8_t digest[16];
+	key.Final(digest);
+	return ScanHex(digest, 8);
+}
+
+namespace
+{
 
 	bool LoadScanCache(const FString &path, int firstLump, int lastLump, ScanCacheData &out)
 	{
@@ -1716,6 +1742,14 @@ void FTextureManager::AddTexturesForWad(int wadnum, FMultipatchTextureBuilder& b
 		}
 	}
 
+	// (a scan that will be recorded: the headers are taken as the images are made)
+	const bool captureHeaders = useScanCache && !scanCacheUsed;
+	if (captureHeaders)
+	{
+		ScanCapturedHeaders.clear();
+		FImageSource::ScanCaptureHook = ScanCaptureHeader;
+	}
+
 	// Check if the wad has pre-defined textures
 	if (!defsLoaded && !scanCacheUsed) {
 
@@ -1820,6 +1854,7 @@ void FTextureManager::AddTexturesForWad(int wadnum, FMultipatchTextureBuilder& b
 	else if (defsLoaded) {
 		build.skipRedefines = true;
 	} // End check for predefined textures
+	FImageSource::ScanCaptureHook = nullptr;
 
 	// The scan ran: what it added goes into the scan cache (all of it made from images of this file's lumps, or none)
 	if (useScanCache && !scanCacheUsed && TexIndexMs() - tDefs >= ScanCacheMinScanMs)
@@ -1848,9 +1883,20 @@ void FTextureManager::AddTexturesForWad(int wadnum, FMultipatchTextureBuilder& b
 				const size_t bytes = img->ScanCacheHeaderBytes();
 				if (type != 0 && bytes > 0 && bytes <= ScanCacheMaxHeader && (ptrdiff_t)bytes <= fileSystem.FileLength(r.lump))
 				{
-					auto reader = fileSystem.OpenFileReader(r.lump);
-					r.header.resize(bytes);
-					if (reader.isOpen() && reader.Read(r.header.data(), (ptrdiff_t)bytes) == (ptrdiff_t)bytes)
+					bool haveHeader = false;
+					auto captured = ScanCapturedHeaders.find(r.lump);
+					if (captured != ScanCapturedHeaders.end() && captured->second.size() == bytes)
+					{
+						r.header = captured->second;
+						haveHeader = true;
+					}
+					else
+					{
+						auto reader = fileSystem.OpenFileReader(r.lump);
+						r.header.resize(bytes);
+						haveHeader = reader.isOpen() && reader.Read(r.header.data(), (ptrdiff_t)bytes) == (ptrdiff_t)bytes;
+					}
+					if (haveHeader)
 					{
 						// The check: the same image from the bytes alone, or this one is made from its lump
 						// (an image from the image arena, kept: once, when the cache is written)
@@ -1874,6 +1920,7 @@ void FTextureManager::AddTexturesForWad(int wadnum, FMultipatchTextureBuilder& b
 		cache.beforeTextureX = (uint32_t)cache.records.size();
 		cache.textureXCount = textureXEnd - textureXStart;
 		record(textureXEnd, Textures.Size());
+		ScanCapturedHeaders.clear();
 		scanCacheState = cacheable && WriteScanCache(scanCachePath, scanCachePrefix, cache) ? "written" : "not written";
 		if (g_SelacoMode || different > 0)
 			Printf(TEXTCOLOR_GOLD "  texture scan cache of %s %s: %u textures, %u made from cached image headers, %u differed from the scan's (made from their lumps)\n",
@@ -2171,8 +2218,11 @@ void FTextureManager::AddTextures(void (*progressFunc_)(), void (*checkForHacks)
 	DefaultTexture = CheckForTexture ("-NOFLAT-", ETextureType::Override, 0);
 	WhiteTexture = CheckForTexture ("-WHITE-", ETextureType::Override, 0);
 
+	const double tPalettes = TexIndexMs();
 	InitPalettedVersions();
+	const double tSpriteOffsets = TexIndexMs();
 	AdjustSpriteOffsets();
+	const double tAutoMaterials = TexIndexMs();
 	// Add auto materials to each texture after everything has been set up.
 	// Textures array can be reallocated in process, so ranged for loop is not suitable.
 	// There is no need to process discovered material textures here,
@@ -2181,6 +2231,9 @@ void FTextureManager::AddTextures(void (*progressFunc_)(), void (*checkForHacks)
 	{
 		Textures[i].Texture->AddAutoMaterials();
 	}
+	const double tLocalized = TexIndexMs();
+	if (g_SelacoMode) Printf(TEXTCOLOR_GOLD"  custom textures %.0f ms, paletted versions %.0f ms, sprite offsets %.0f ms, auto materials %.0f ms\n",
+		tPalettes - tRest, tSpriteOffsets - tPalettes, tAutoMaterials - tSpriteOffsets, tLocalized - tAutoMaterials);
 
 	glPart2 = TexMan.CheckForTexture("glstuff/glpart2.png", ETextureType::MiscPatch);
 	glPart = TexMan.CheckForTexture("glstuff/glpart.png", ETextureType::MiscPatch);
@@ -2194,7 +2247,7 @@ void FTextureManager::AddTextures(void (*progressFunc_)(), void (*checkForHacks)
 	}
 
 	texture_time.Unclock();
-	if (g_SelacoMode) Printf(TEXTCOLOR_GOLD"  palettes, sprite offsets, auto materials, localized %.0f ms\n", TexIndexMs() - tRest);
+	if (g_SelacoMode) Printf(TEXTCOLOR_GOLD"  localized variants, ids %.0f ms\n", TexIndexMs() - tLocalized);
 	if (g_SelacoMode) Printf(TEXTCOLOR_GOLD"Texture Indexing: %.2fms\n", texture_time.TimeMS());
 }
 

@@ -464,6 +464,7 @@ FImageSource * FImageSource::GetImage(int lumpnum, bool isflat)
 			if (image != nullptr)
 			{
 				ImageForLump[lumpnum] = image;
+				if (ScanCaptureHook != nullptr) ScanCaptureHook(image, data, lumpnum);
 				return image;
 			}
 		}
@@ -471,6 +472,8 @@ FImageSource * FImageSource::GetImage(int lumpnum, bool isflat)
 	return nullptr;
 }
 
+
+void (*FImageSource::ScanCaptureHook)(FImageSource *image, FileReader &data, int lumpnum) = nullptr;
 
 // (see ScanCacheType; null when the bytes do not make that type of image)
 FImageSource *FImageSource::MakeFromScanCache(int lumpnum, int type, const uint8_t *header, size_t size)

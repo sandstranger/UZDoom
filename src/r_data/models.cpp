@@ -724,6 +724,7 @@ void InitModels()
 	model_time.Clock();
 
 	Models.DeleteAndClear();
+	ResetModelIndex();
 	SpriteModelFrames.Clear();
 	SpriteModelHash.Clear();
 
@@ -786,10 +787,12 @@ void InitModels()
 
 	int Lump;
 	int lastLump = 0;
+	BeginModelScanCache();
 	while ((Lump = fileSystem.FindLump("MODELDEF", &lastLump)) != -1)
 	{
 		ParseModelDefLump(Lump);
 	}
+	EndModelScanCache();
 
 	// create a hash table for quick access
 	SpriteModelHash.Resize(SpriteModelFrames.Size ());

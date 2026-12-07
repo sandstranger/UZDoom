@@ -44,6 +44,12 @@ void FlushModels();
 
 
 extern TDeletingArray<FModel*> Models;
+
+// InitModels: the model name index of FindModel starts again (Models was emptied), the OBJ model scan cache
+// (model.cpp) is read before the MODELDEF lumps and written after them when a model was not in it
+void ResetModelIndex();
+void BeginModelScanCache();
+void EndModelScanCache();
 extern TArray<FSpriteModelFrame> SpriteModelFrames;
 extern TMap<const PClass*, FSpriteModelFrame> BaseSpriteModelFrames;
 

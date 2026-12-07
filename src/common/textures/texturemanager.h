@@ -286,3 +286,7 @@ public:
 };
 
 extern FTextureManager TexMan;
+
+// The key of the startup caches (texture scan, models): every loaded resource file in load order (path, size,
+// modification time, lump range), the lump count, the engine version and the cache's own version. 16 hex digits.
+FString ResourceFilesKey(uint32_t cacheVersion);

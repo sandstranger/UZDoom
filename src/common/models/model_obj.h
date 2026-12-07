@@ -23,6 +23,15 @@
 #include "tarray.h"
 #include "vectors.h"
 
+// What FOBJModel::Load keeps of a file besides its geometry (which is read again for the vertex buffer)
+struct OBJScanRecord
+{
+	TArray<FString> mtlNames;	// every usemtl, in order: its skin is looked up in the same order again
+	TArray<int> surfaceMtl;		// per surface: index into mtlNames, -2 for the -NOFLAT- of a file without materials
+	TArray<unsigned> numFaces, faceStart;
+	bool hasSmoothGroups = false;
+};
+
 class FOBJModel : public FModel
 {
 private:
@@ -66,8 +75,10 @@ private:
 		unsigned int faceStart; // Index of first face in faces array
 		OBJFace* tris; // Triangles
 		FTextureID skin;
+		int mtlEvent = -1;	// the usemtl (mtlNames index) its skin came from; -2: the -NOFLAT- of a file without one
 		OBJSurface(FTextureID skin): numTris(0), numFaces(0), vbStart(0), faceStart(0), tris(nullptr), skin(skin) {}
 	};
+	TArray<FString> mtlNames;	// the usemtl statements' names in file order (the model scan cache)
 
 	// The geometry (verts .. faces) is only in memory while the vertex buffer is built: Load parses the file
 	// (the surfaces and their skins stay), BuildVertexBuffer reads it again, as the MD3 models do.
@@ -99,6 +110,9 @@ public:
 	FOBJModel(): hasMissingNormals(false), hasSmoothGroups(false), vertFaces(nullptr) {}
 	~FOBJModel();
 	bool Load(const char* fn, int lumpnum, const char* buffer, int length) override;
+	// The model scan cache (model.cpp): what Load took from the file, and Load's result made from that alone
+	bool GetScanRecord(OBJScanRecord &rec) const;
+	void LoadFromScanRecord(const char* fn, int lumpnum, const OBJScanRecord &rec);
 	int FindFrame(const char* name, bool nodefault) override;
 	void RenderFrame(FModelRenderer* renderer, FGameTexture* skin, int frame, int frame2, double inter, FTranslationID translation, const FTextureID* surfaceskinids, int boneStartPosition, AActor * act) override;
 	void BuildVertexBuffer(FModelRenderer* renderer) override;

@@ -156,11 +156,39 @@ void FGameTexture::AddAutoMaterials()
 
 	if (flags & GTexf_AutoMaterialsAdded) return; // do this only once
 
+	// Whether any file lies in a layer's "<path>auto/" folder: this runs for every texture (Selaco: ~30000), each
+	// with two lookups for each of the 9 layers, while most resource files have few or none of these folders.
+	// (A lookup could only find a file in its folder: skipping an empty one finds what the lookups would.)
+	// Taken again when the file system changes.
+	static int presentFor[2] = { -1, -1 };
+	static bool present1[countof(autosearchpaths)], present2[countof(autosearchpaths2)];
+	if (presentFor[0] != fileSystem.GetNumEntries() || presentFor[1] != fileSystem.GetNumWads())
+	{
+		memset(present1, 0, sizeof(present1));
+		memset(present2, 0, sizeof(present2));
+		FString folders1[countof(autosearchpaths)], folders2[countof(autosearchpaths2)];
+		for (size_t i = 0; i < countof(autosearchpaths); i++) folders1[i] = FString(autosearchpaths[i].path) + "auto/";
+		for (size_t i = 0; i < countof(autosearchpaths2); i++) folders2[i] = FString(autosearchpaths2[i].path) + "auto/";
+		for (int lump = 0, count = fileSystem.GetNumEntries(); lump < count; lump++)
+		{
+			const char *name = fileSystem.GetFileFullName(lump, false);
+			if (name == nullptr) continue;
+			if (*name == '/') name++;
+			for (size_t i = 0; i < countof(autosearchpaths); i++)
+				if (!present1[i] && strnicmp(name, folders1[i].GetChars(), folders1[i].Len()) == 0) present1[i] = true;
+			for (size_t i = 0; i < countof(autosearchpaths2); i++)
+				if (!present2[i] && strnicmp(name, folders2[i].GetChars(), folders2[i].Len()) == 0) present2[i] = true;
+		}
+		presentFor[0] = fileSystem.GetNumEntries();
+		presentFor[1] = fileSystem.GetNumWads();
+	}
+
 	FString searchname = GetName();
 
 	for (size_t i = 0; i < countof(autosearchpaths); i++)
 	{
 		auto& layer = autosearchpaths[i];
+		if (!present1[i]) continue;
 		if (this->*(layer.pointer) == nullptr)	// only if no explicit assignment had been done.
 		{
 			FStringf lookup("%s%s%s", layer.path, "auto/", searchname.GetChars());
@@ -182,6 +210,7 @@ void FGameTexture::AddAutoMaterials()
 	for (size_t i = 0; i < countof(autosearchpaths2); i++)
 	{
 		auto& layer = autosearchpaths2[i];
+		if (!present2[i]) continue;
 		if (!this->Layers || this->Layers.get()->*(layer.pointer) == nullptr)	// only if no explicit assignment had been done.
 		{
 			FStringf lookup("%s%s%s", layer.path, "auto/", searchname.GetChars());

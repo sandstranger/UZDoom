@@ -43,6 +43,66 @@ bool FOBJModel::Load(const char* fn, int lumpnum, const char* buffer, int length
 }
 
 /**
+ * The model scan cache: what Load took from the file besides the geometry
+ */
+bool FOBJModel::GetScanRecord(OBJScanRecord &rec) const
+{
+	if (objLump < 0)
+		return false;
+	rec.mtlNames = mtlNames;
+	rec.surfaceMtl.Clear();
+	rec.numFaces.Clear();
+	rec.faceStart.Clear();
+	for (auto &surf : surfaces)
+	{
+		if (surf.mtlEvent < -2 || surf.mtlEvent == -1 || surf.mtlEvent >= (int)mtlNames.Size())
+			return false;
+		rec.surfaceMtl.Push(surf.mtlEvent);
+		rec.numFaces.Push(surf.numFaces);
+		rec.faceStart.Push(surf.faceStart);
+	}
+	rec.hasSmoothGroups = hasSmoothGroups;
+	return true;
+}
+
+/**
+ * Load's result from a scan record: the skins are looked up as Parse does, in the same order
+ */
+void FOBJModel::LoadFromScanRecord(const char* fn, int lumpnum, const OBJScanRecord &rec)
+{
+	TArray<FTextureID> skins;
+	for (auto &name : rec.mtlNames)
+	{
+		FTextureID mtl = LoadSkin("", name.GetChars());
+		if (!mtl.isValid())
+		{
+			// Relative to model file path?
+			mtl = LoadSkin(fn, name.GetChars());
+		}
+		if (!mtl.isValid())
+		{
+			Printf(TEXTCOLOR_RED "%s: Material %s (#%u) not found.\n", fileSystem.GetFileFullPath(lumpnum).c_str(), name.GetChars(), skins.Size());
+		}
+		skins.Push(mtl);
+	}
+	mtlNames = rec.mtlNames;
+	surfaces.Clear();
+	for (unsigned i = 0; i < rec.surfaceMtl.Size(); i++)
+	{
+		const int ev = rec.surfaceMtl[i];
+		OBJSurface surf(ev >= 0 ? skins[ev] : LoadSkin("", "-NOFLAT-"));
+		surf.mtlEvent = ev;
+		surf.numFaces = rec.numFaces[i];
+		surf.faceStart = rec.faceStart[i];
+		surfaces.Push(surf);
+	}
+	hasSurfaces = surfaces.Size() > 1;
+	hasSmoothGroups = rec.hasSmoothGroups;
+	objLump = lumpnum;
+	FreeGeometry();
+}
+
+/**
  * Free the parsed geometry (the surfaces stay)
  */
 void FOBJModel::FreeGeometry()
@@ -158,6 +218,8 @@ bool FOBJModel::Parse(const char* fn, int lumpnum, const char* buffer, int lengt
 	sc.OpenString(objName.c_str(), objBuf);
 
 	FTextureID curMtl = FNullTextureID();
+	int curMtlEvent = -1;
+	if (!geometryOnly) mtlNames.Clear();
 	OBJSurface *curSurface = nullptr;
 	unsigned int aggSurfFaceCount = 0;
 	unsigned int curSurfFaceCount = 0;
@@ -184,6 +246,8 @@ bool FOBJModel::Parse(const char* fn, int lumpnum, const char* buffer, int lengt
 
 			if (!geometryOnly)
 			{
+				mtlNames.Push(sc.String);
+				curMtlEvent = (int)mtlNames.Size() - 1;
 				curMtl = LoadSkin("", sc.String);
 				if (!curMtl.isValid())
 				{
@@ -202,6 +266,7 @@ bool FOBJModel::Parse(const char* fn, int lumpnum, const char* buffer, int lengt
 			{
 				// First surface
 				curSurface = new OBJSurface(curMtl);
+				curSurface->mtlEvent = curMtlEvent;
 			}
 			else
 			{
@@ -214,11 +279,13 @@ bool FOBJModel::Parse(const char* fn, int lumpnum, const char* buffer, int lengt
 					delete curSurface;
 					// Go to next surface
 					curSurface = new OBJSurface(curMtl);
+					curSurface->mtlEvent = curMtlEvent;
 					aggSurfFaceCount += curSurfFaceCount;
 				}
 				else
 				{
 					curSurface->skin = curMtl;
+					curSurface->mtlEvent = curMtlEvent;
 				}
 			}
 			curSurfFaceCount = 0;
@@ -274,6 +341,7 @@ bool FOBJModel::Parse(const char* fn, int lumpnum, const char* buffer, int lengt
 	{ // No valid materials detected
 		FTextureID dummyMtl = LoadSkin("", "-NOFLAT-"); // Built-in to GZDoom
 		curSurface = new OBJSurface(dummyMtl);
+		curSurface->mtlEvent = -2;
 	}
 	curSurface->numFaces = curSurfFaceCount;
 	curSurface->faceStart = aggSurfFaceCount;

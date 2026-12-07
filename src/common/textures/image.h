@@ -144,6 +144,8 @@ public:
 	virtual bool ScanCacheSame(const FImageSource *other) const { return false; }	// (every field the image has)
 	static FImageSource *MakeFromScanCache(int lumpnum, int type, const uint8_t *header, size_t size);	// not registered
 	static FImageSource *CreateFromScanCache(int lumpnum, int type, const uint8_t *header, size_t size);
+	// (set while a scan is recorded: GetImage hands it each image it made with the reader still open)
+	static void (*ScanCaptureHook)(FImageSource *image, FileReader &data, int lumpnum);
 	virtual int getGLFormat() const { return 0; }
 	virtual int getVKFormat() const { return 0; }
 
