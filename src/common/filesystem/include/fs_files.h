@@ -160,16 +160,18 @@ public:
 class FileReaderInterface
 {
 public:
-	ptrdiff_t Length = -1;
+	// Positions and lengths are 64 bits: a 32-bit build (armv7) can't seek past 2 GB with ptrdiff_t, which made
+	// archives bigger than that (Selaco.ipk3: 3.3 GB) unreadable. A single read stays ptrdiff_t.
+	int64_t Length = -1;
 	virtual ~FileReaderInterface() {}
-	virtual ptrdiff_t Tell () const = 0;
-	virtual ptrdiff_t Seek (ptrdiff_t offset, int origin) = 0;
+	virtual int64_t Tell () const = 0;
+	virtual int64_t Seek (int64_t offset, int origin) = 0;
 	virtual ptrdiff_t Read (void *buffer, ptrdiff_t len) = 0;
 	virtual char *Gets(char *strbuf, ptrdiff_t len) = 0;
 	virtual const char *GetBuffer() const { return nullptr; }
-	ptrdiff_t GetLength () const { return Length; }
+	int64_t GetLength () const { return Length; }
 
-	virtual void ShiftStart(ptrdiff_t offset) {};
+	virtual void ShiftStart(int64_t offset) {};
 };
 
 class FileReader
@@ -193,7 +195,7 @@ public:
 		SeekEnd = SEEK_END
 	};
 
-	typedef ptrdiff_t Size;	// let's not use 'long' here.
+	typedef int64_t Size;	// let's not use 'long' here (nor ptrdiff_t: 32 bits on 32-bit builds).
 
 	FileReader() {}
 
@@ -211,7 +213,7 @@ public:
 		return *this;
 	}
 
-	void ShiftStart(ptrdiff_t offset) {
+	void ShiftStart(int64_t offset) {
 		mReader->ShiftStart(offset);
 	}
 

@@ -53,6 +53,11 @@ FILE *myfopen(const char *filename, const char *flags)
 #ifdef _WIN32
 #define fseek _fseeki64
 #define ftell _ftelli64
+#else
+// fseek/ftell take a long: 32 bits on 32-bit builds (armv7), so files over 2 GB could not be read. fseeko/ftello
+// take an off_t, 64 bits with _FILE_OFFSET_BITS=64 (also on 32-bit Android, API 24+).
+#define fseek fseeko
+#define ftell ftello
 #endif
 
 //==========================================================================
@@ -67,8 +72,8 @@ class StdFileReader : public FileReaderInterface
 {
 	FILE *File = nullptr;
 	FString Filename = "";
-	ptrdiff_t StartPos = 0;
-	ptrdiff_t FilePos = 0;
+	int64_t StartPos = 0;
+	int64_t FilePos = 0;
 
 public:
 	StdFileReader()
@@ -83,7 +88,7 @@ public:
 		File = nullptr;
 	}
 
-	bool Open(const char *filename, ptrdiff_t startpos = 0, ptrdiff_t len = -1)
+	bool Open(const char *filename, int64_t startpos = 0, int64_t len = -1)
 	{
 		File = myfopen(filename, "rb");
 		if (File == nullptr) return false;
@@ -96,7 +101,7 @@ public:
 		return true;
 	}
 	
-	void ShiftStart(ptrdiff_t offset) override {
+	void ShiftStart(int64_t offset) override {
 		StartPos += offset;
 	}
 
@@ -110,12 +115,12 @@ public:
 		assert(0);
 	}
 
-	ptrdiff_t Tell() const override
+	int64_t Tell() const override
 	{
 		return FilePos - StartPos;
 	}
 
-	ptrdiff_t Seek(ptrdiff_t offset, int origin) override
+	int64_t Seek(int64_t offset, int origin) override
 	{
 		if (origin == SEEK_SET)
 		{
@@ -164,7 +169,7 @@ public:
 		char *p = fgets(strbuf, (int)len, File);
 		if (p != nullptr)
 		{
-			ptrdiff_t old = FilePos;
+			int64_t old = FilePos;
 			FilePos = ftell(File);
 			if (FilePos - StartPos > Length)
 			{
@@ -175,9 +180,9 @@ public:
 	}
 
 private:
-	ptrdiff_t CalcFileLen()
+	int64_t CalcFileLen()
 	{
-		ptrdiff_t endpos;
+		int64_t endpos;
 
 		//VerifyFileOpen();
 
@@ -199,11 +204,11 @@ private:
 class FileReaderRedirect : public FileReaderInterface
 {
 	FileReader* mReader = nullptr;
-	ptrdiff_t StartPos = 0;
-	ptrdiff_t FilePos = 0;
+	int64_t StartPos = 0;
+	int64_t FilePos = 0;
 
 public:
-	FileReaderRedirect(FileReader& parent, ptrdiff_t start, ptrdiff_t length)
+	FileReaderRedirect(FileReader& parent, int64_t start, int64_t length)
 	{
 		mReader = &parent;
 		FilePos = start;
@@ -212,12 +217,12 @@ public:
 		Seek(0, SEEK_SET);
 	}
 
-	virtual ptrdiff_t Tell() const override
+	virtual int64_t Tell() const override
 	{
 		return FilePos - StartPos;
 	}
 
-	virtual ptrdiff_t Seek(ptrdiff_t offset, int origin) override
+	virtual int64_t Seek(int64_t offset, int origin) override
 	{
 		switch (origin)
 		{
@@ -261,7 +266,7 @@ public:
 		char* p = mReader->Gets(strbuf, len);
 		if (p != nullptr)
 		{
-			ptrdiff_t old = FilePos;
+			int64_t old = FilePos;
 			FilePos = mReader->Tell();
 			if (FilePos - StartPos > Length)
 			{
@@ -280,12 +285,12 @@ public:
 //
 //==========================================================================
 
-ptrdiff_t MemoryReader::Tell() const
+int64_t MemoryReader::Tell() const
 {
 	return FilePos;
 }
 
-ptrdiff_t MemoryReader::Seek(ptrdiff_t offset, int origin)
+int64_t MemoryReader::Seek(int64_t offset, int origin)
 {
 	switch (origin)
 	{
@@ -358,7 +363,7 @@ int BufferingReader::FillBuffer(ptrdiff_t newpos)
 	return newpos == bufferpos ? 0 : -1;
 }
 
-ptrdiff_t BufferingReader::Seek(ptrdiff_t offset, int origin)
+int64_t BufferingReader::Seek(int64_t offset, int origin)
 {
 	if (-1 == MemoryReader::Seek(offset, origin)) return -1;
 	return FillBuffer(FilePos);

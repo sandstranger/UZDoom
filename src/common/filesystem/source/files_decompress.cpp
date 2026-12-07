@@ -52,8 +52,8 @@ class DecompressorBase : public FileReaderInterface
 public:
 	// These do not work but need to be defined to satisfy the FileReaderInterface.
 	// They will just error out when called.
-	ptrdiff_t Tell() const override;
-	ptrdiff_t Seek(ptrdiff_t offset, int origin) override;
+	int64_t Tell() const override;
+	int64_t Seek(int64_t offset, int origin) override;
 	char* Gets(char* strbuf, ptrdiff_t len) override;
 	void DecompressionError(const char* error, ...) const;
 	void SetOwnsReader();
@@ -89,12 +89,12 @@ void DecompressorBase::DecompressionError(const char *error, ...) const
 	}
 }
 
-ptrdiff_t DecompressorBase::Tell () const
+int64_t DecompressorBase::Tell () const
 {
 	DecompressionError("Cannot get position of decompressor stream");
 	return 0;
 }
-ptrdiff_t DecompressorBase::Seek (ptrdiff_t offset, int origin)
+int64_t DecompressorBase::Seek (int64_t offset, int origin)
 {
 	DecompressionError("Cannot seek in decompressor stream");
 	return 0;

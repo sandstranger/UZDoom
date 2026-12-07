@@ -46,8 +46,8 @@ public:
 		FilePos = 0;
 	}
 
-	ptrdiff_t Tell() const override;
-	ptrdiff_t Seek(ptrdiff_t offset, int origin) override;
+	int64_t Tell() const override;
+	int64_t Seek(int64_t offset, int origin) override;
 	ptrdiff_t Read(void *buffer, ptrdiff_t len) override;
 	char *Gets(char *strbuf, ptrdiff_t len) override;
 	virtual const char *GetBuffer() const override { return bufptr; }
@@ -70,7 +70,7 @@ public:
 		bufptr = (const char*)buf.data();
 	}
 
-	ptrdiff_t Seek(ptrdiff_t offset, int origin) override;
+	int64_t Seek(int64_t offset, int origin) override;
 	ptrdiff_t Read(void* buffer, ptrdiff_t len) override;
 	char* Gets(char* strbuf, ptrdiff_t len) override;
 };

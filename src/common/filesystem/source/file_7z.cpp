@@ -89,7 +89,7 @@ struct CZDFileInStream
 		{
 			return 1;
 		}
-		res = (int)p->File.Seek((ptrdiff_t)*pos, move_method);
+		res = (int)p->File.Seek((int64_t)*pos, move_method);
 		*pos = p->File.Tell();
 		return res;
 	}
