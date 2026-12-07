@@ -135,6 +135,15 @@ public:
 	virtual bool SupportRemap0() { return false; }		// Unfortunate hackery that's needed for Hexen's skies. Only the image can know about the needed parameters
 	virtual bool IsRawCompatible() { return true; }		// Same thing for mid texture compatibility handling. Can only be determined by looking at the composition data which is private to the image.
 	virtual bool IsGPUOnly() { return false; }			// @Cockatrice - Image can only exist on the GPU, and CPU manipulation of this image will not be possible. Used for DDS Compressed Textures
+
+	// Texture scan cache (texturemanager.cpp): a PNG (1) or DDS (2) image made by its TryCreate from a lump reads only
+	// the first ScanCacheHeaderBytes() bytes of it, so CreateFromScanCache makes the same image from those bytes
+	// alone. 0: any other format or way of making it.
+	virtual int ScanCacheType() const { return 0; }
+	virtual size_t ScanCacheHeaderBytes() const { return 0; }
+	virtual bool ScanCacheSame(const FImageSource *other) const { return false; }	// (every field the image has)
+	static FImageSource *MakeFromScanCache(int lumpnum, int type, const uint8_t *header, size_t size);	// not registered
+	static FImageSource *CreateFromScanCache(int lumpnum, int type, const uint8_t *header, size_t size);
 	virtual int getGLFormat() const { return 0; }
 	virtual int getVKFormat() const { return 0; }
 

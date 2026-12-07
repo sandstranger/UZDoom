@@ -43,6 +43,15 @@
 #include "selaco.h"
 #include <set>
 #include <chrono>
+#include <filesystem>
+#include <string>
+#include <system_error>
+#include <typeinfo>
+#include <vector>
+#include <sys/stat.h>
+#include "i_specialpaths.h"
+#include "md5.h"
+#include "version.h"
 
 // (Selaco mode: the steps of the texture indexing timed in the log)
 static double TexIndexMs()
@@ -149,6 +158,236 @@ static FTexture* CreateTextureFromLump(int lumpnum, bool allowflats = false)
 		return new FImageTexture(image);
 	}
 	return nullptr;
+}
+
+//==========================================================================
+//
+// Texture scan cache
+//
+// The lump scan of AddTexturesForWad opens every image of a resource file (Selaco.ipk3: ~30000 of them, 8.8 s on
+// a phone). What it added is kept per load order: each texture's lump, use type and name, and for a PNG or DDS
+// image the first bytes of its lump - all that making it reads (FImageSource::ScanCacheHeaderBytes) - from which
+// the same TryCreate makes the same image again without opening the archive. Images of other formats are made from
+// their lumps as before; the TEXTUREx textures are made again by LoadTextureX at the same point. The key is every
+// loaded file in load order (path, size, modification time), the lump counts and the engine version: a changed or
+// added file makes the scan run again and rewrite the cache. One cache file per resource file.
+//
+//==========================================================================
+
+CVAR(Bool, r_texscancache, true, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
+
+namespace
+{
+	constexpr uint32_t ScanCacheMagic = 0x58545A55;	// "UZTX"
+	constexpr uint32_t ScanCacheVersion = 1;
+	constexpr size_t ScanCacheMaxHeader = 64 * 1024;
+	constexpr double ScanCacheMinScanMs = 100;		// (scans faster than this are not worth a file)
+
+	struct ScanRecord
+	{
+		int lump = -1;
+		uint8_t useType = 0;
+		uint8_t imageType = 0;	// FImageSource::ScanCacheType; 0: made from the lump
+		FString name;
+		std::vector<uint8_t> header;
+	};
+
+	struct ScanCacheData
+	{
+		uint32_t beforeTextureX = 0;	// the records made before LoadTextureX
+		uint32_t textureXCount = 0;		// the textures LoadTextureX added (made by it again, not cached)
+		std::vector<ScanRecord> records;
+	};
+
+	void ScanHashBytes(MD5Context &md5, const void *data, size_t size)
+	{
+		const uint32_t len = (uint32_t)size;
+		md5.Update((const uint8_t *)&len, sizeof(len));
+		md5.Update((const uint8_t *)data, (unsigned)size);
+	}
+
+	void ScanHashString(MD5Context &md5, const char *s)
+	{
+		if (s == nullptr) s = "";
+		ScanHashBytes(md5, s, strlen(s));
+	}
+
+	void ScanHashInt(MD5Context &md5, int64_t v)
+	{
+		ScanHashBytes(md5, &v, sizeof(v));
+	}
+
+	// (path, size, modification time)
+	void ScanHashFile(MD5Context &md5, const char *path)
+	{
+		ScanHashString(md5, path);
+		struct stat st;
+		if (path != nullptr && stat(path, &st) == 0)
+		{
+			ScanHashInt(md5, (int64_t)st.st_size);
+			ScanHashInt(md5, (int64_t)st.st_mtime);
+		}
+		else
+		{
+			ScanHashInt(md5, -1);
+		}
+	}
+
+	FString ScanHex(const uint8_t *digest, int bytes)
+	{
+		static const char hex[] = "0123456789abcdef";
+		FString out;
+		for (int i = 0; i < bytes; i++)
+		{
+			char c[3] = { hex[digest[i] >> 4], hex[digest[i] & 15], 0 };
+			out += c;
+		}
+		return out;
+	}
+
+	// <cache>/texscan/<the file>-<the load order>.bin; filePrefix: "<the file>-"
+	FString ScanCachePath(int wadnum, bool usefullnames, FString &filePrefix)
+	{
+		uint8_t digest[16];
+		MD5Context file;
+		ScanHashFile(file, fileSystem.GetResourceFileFullName(wadnum));
+		file.Final(digest);
+		filePrefix = ScanHex(digest, 8) + "-";
+
+		MD5Context key;
+		ScanHashInt(key, ScanCacheVersion);
+		ScanHashString(key, GetGitHash());
+		ScanHashInt(key, wadnum);
+		ScanHashInt(key, usefullnames);
+		ScanHashInt(key, fileSystem.GetNumEntries());
+		for (int i = 0; i < fileSystem.GetNumWads(); i++)
+		{
+			ScanHashFile(key, fileSystem.GetResourceFileFullName(i));
+			ScanHashInt(key, fileSystem.GetFirstEntry(i));
+			ScanHashInt(key, fileSystem.GetLastEntry(i));
+		}
+		key.Final(digest);
+		return M_GetCachePath(true) + "/texscan/" + filePrefix + ScanHex(digest, 8) + ".bin";
+	}
+
+	bool LoadScanCache(const FString &path, int firstLump, int lastLump, ScanCacheData &out)
+	{
+		FILE *f = fopen(path.GetChars(), "rb");
+		if (f == nullptr) return false;
+		std::vector<uint8_t> data;
+		if (fseek(f, 0, SEEK_END) == 0)
+		{
+			const long size = ftell(f);
+			if (size > 0 && fseek(f, 0, SEEK_SET) == 0)
+			{
+				data.resize((size_t)size);
+				if (fread(data.data(), 1, data.size(), f) != data.size()) data.clear();
+			}
+		}
+		fclose(f);
+
+		size_t pos = 0;
+		auto get = [&](void *dst, size_t n)
+		{
+			if (n > data.size() - pos) return false;
+			memcpy(dst, data.data() + pos, n);
+			pos += n;
+			return true;
+		};
+		uint32_t magic = 0, version = 0, count = 0;
+		if (!get(&magic, 4) || !get(&version, 4) || magic != ScanCacheMagic || version != ScanCacheVersion) return false;
+		if (!get(&out.beforeTextureX, 4) || !get(&out.textureXCount, 4) || !get(&count, 4)) return false;
+		if (out.beforeTextureX > count || count > (uint32_t)(lastLump - firstLump + 1) * 2) return false;
+		out.records.resize(count);
+		for (auto &r : out.records)
+		{
+			int32_t lump = -1;
+			uint16_t nameLen = 0;
+			uint32_t headerLen = 0;
+			if (!get(&lump, 4) || !get(&r.useType, 1) || !get(&r.imageType, 1) || !get(&nameLen, 2)) return false;
+			if (lump < firstLump || lump > lastLump || r.useType >= (uint8_t)ETextureType::Null) return false;
+			std::string name(nameLen, '\0');
+			if (nameLen > 0 && !get(&name[0], nameLen)) return false;
+			if (!get(&headerLen, 4) || headerLen > ScanCacheMaxHeader || (r.imageType != 0) != (headerLen != 0)) return false;
+			r.header.resize(headerLen);
+			if (headerLen > 0 && !get(r.header.data(), headerLen)) return false;
+			r.lump = lump;
+			r.name = name.c_str();
+		}
+		return pos == data.size();
+	}
+
+	bool WriteScanCache(const FString &path, const FString &filePrefix, const ScanCacheData &in)
+	{
+		std::vector<uint8_t> data;
+		auto put = [&](const void *src, size_t n) { data.insert(data.end(), (const uint8_t *)src, (const uint8_t *)src + n); };
+		const uint32_t magic = ScanCacheMagic, version = ScanCacheVersion, count = (uint32_t)in.records.size();
+		put(&magic, 4);
+		put(&version, 4);
+		put(&in.beforeTextureX, 4);
+		put(&in.textureXCount, 4);
+		put(&count, 4);
+		for (auto &r : in.records)
+		{
+			const int32_t lump = r.lump;
+			const uint16_t nameLen = (uint16_t)std::min<size_t>(r.name.Len(), 0xffff);
+			const uint32_t headerLen = (uint32_t)r.header.size();
+			put(&lump, 4);
+			put(&r.useType, 1);
+			put(&r.imageType, 1);
+			put(&nameLen, 2);
+			put(r.name.GetChars(), nameLen);
+			put(&headerLen, 4);
+			if (headerLen > 0) put(r.header.data(), headerLen);
+		}
+
+		// The caches of this file for other load orders go: one per file
+		const std::filesystem::path file(path.GetChars());
+		std::error_code ec;
+		std::filesystem::create_directories(file.parent_path(), ec);
+		for (std::filesystem::directory_iterator it(file.parent_path(), ec), end; !ec && it != end; it.increment(ec))
+		{
+			const std::string name = it->path().filename().string();
+			if (name.compare(0, filePrefix.Len(), filePrefix.GetChars()) == 0 && it->path().filename() != file.filename())
+			{
+				std::error_code ec2;
+				std::filesystem::remove(it->path(), ec2);
+			}
+		}
+
+		const FString tmp = path + ".tmp";
+		FILE *f = fopen(tmp.GetChars(), "wb");
+		if (f == nullptr) return false;
+		bool ok = fwrite(data.data(), 1, data.size(), f) == data.size();
+		ok = fclose(f) == 0 && ok;
+		if (ok)
+		{
+			remove(path.GetChars());
+			ok = rename(tmp.GetChars(), path.GetChars()) == 0;
+		}
+		if (!ok) remove(tmp.GetChars());
+		return ok;
+	}
+}
+
+// Auto-scale flats with dimensions 128x128 and 256x256 (CreateTexture, the scan cache)
+static void AutoScaleFlat(FGameTexture *out)
+{
+	int w = out->GetTexelWidth();
+	int h = out->GetTexelHeight();
+
+	// In hindsight, a bad idea, but RandomLag made it sound better than it really is.
+	// Now we're stuck with this stupid behaviour.
+	if (w == 128 && h == 128)
+	{
+		out->SetScale(2, 2);
+		out->SetWorldPanning(true);
+	}
+	else if (w == 256 && h == 256)
+	{
+		out->SetScale(4, 4);
+		out->SetWorldPanning(true);
+	}
 }
 
 //==========================================================================
@@ -674,22 +913,7 @@ FTextureID FTextureManager::CreateTexture (int lumpnum, ETextureType usetype)
 		{
 			if (usetype == ETextureType::Flat)
 			{
-				int w = out->GetTexelWidth();
-				int h = out->GetTexelHeight();
-
-				// Auto-scale flats with dimensions 128x128 and 256x256.
-				// In hindsight, a bad idea, but RandomLag made it sound better than it really is.
-				// Now we're stuck with this stupid behaviour.
-				if (w == 128 && h == 128)
-				{
-					out->SetScale(2, 2);
-					out->SetWorldPanning(true);
-				}
-				else if (w == 256 && h == 256)
-				{
-					out->SetScale(4, 4);
-					out->SetWorldPanning(true);
-				}
+				AutoScaleFlat(out);
 			}
 
 			return AddGameTexture(out);
@@ -1446,8 +1670,54 @@ void FTextureManager::AddTexturesForWad(int wadnum, FMultipatchTextureBuilder& b
 	const double tDefs = TexIndexMs();
 	int scanned = 0;
 
+	// The texture scan cache (see above): the textures of the lump scan made again from it
+	const unsigned scanFirst = Textures.Size();
+	unsigned textureXStart = scanFirst, textureXEnd = scanFirst;
+	const char *scanCacheState = "off";
+	bool scanCacheUsed = false;
+	FString scanCachePath, scanCachePrefix;
+	const bool useScanCache = !defsLoaded && !writeCache && r_texscancache;
+	if (useScanCache)
+	{
+		ScanCacheData cache;
+		scanCachePath = ScanCachePath(wadnum, usefullnames, scanCachePrefix);
+		if (LoadScanCache(scanCachePath, fileSystem.GetFirstEntry(wadnum), fileSystem.GetLastEntry(wadnum), cache))
+		{
+			auto replay = [&](size_t from, size_t to)
+			{
+				for (size_t k = from; k < to; k++)
+				{
+					const ScanRecord &r = cache.records[k];
+					const ETextureType useType = (ETextureType)r.useType;
+					FImageSource *image = r.imageType != 0 ? FImageSource::CreateFromScanCache(r.lump, r.imageType, r.header.data(), r.header.size()) : nullptr;
+					FTexture *base = image != nullptr ? new FImageTexture(image) : CreateTextureFromLump(r.lump, useType == ETextureType::Flat);
+					auto out = MakeGameTexture(base, r.name.GetChars(), useType);
+					if (out != nullptr)
+					{
+						if (useType == ETextureType::Flat) AutoScaleFlat(out);
+						AddGameTexture(out);
+					}
+					progressFunc();
+				}
+			};
+			replay(0, cache.beforeTextureX);
+			const unsigned beforeTextureX = Textures.Size();
+			LoadTextureX(wadnum, build);
+			if (Textures.Size() - beforeTextureX != cache.textureXCount)
+				Printf(TEXTCOLOR_ORANGE "Texture scan cache of %s: %u TEXTUREx textures, %u when it was made\n",
+					fileSystem.GetResourceFileName(wadnum), Textures.Size() - beforeTextureX, cache.textureXCount);
+			replay(cache.beforeTextureX, cache.records.size());
+			scanCacheUsed = true;
+			scanCacheState = "used";
+		}
+		else
+		{
+			scanCacheState = "missed";
+		}
+	}
+
 	// Check if the wad has pre-defined textures
-	if (!defsLoaded) {
+	if (!defsLoaded && !scanCacheUsed) {
 
 		// First step: Load sprites
 		AddGroup(wadnum, ns_sprites, ETextureType::Sprite);
@@ -1457,7 +1727,9 @@ void FTextureManager::AddTexturesForWad(int wadnum, FMultipatchTextureBuilder& b
 		AddGroup(wadnum, ns_patches, ETextureType::WallPatch);
 
 		// Second step: TEXTUREx lumps
+		textureXStart = Textures.Size();
 		LoadTextureX(wadnum, build);
+		textureXEnd = Textures.Size();
 
 		// Third step: Flats
 		AddGroup(wadnum, ns_flats, ETextureType::Flat);
@@ -1545,9 +1817,68 @@ void FTextureManager::AddTexturesForWad(int wadnum, FMultipatchTextureBuilder& b
 		}
 
 	}
-	else {
+	else if (defsLoaded) {
 		build.skipRedefines = true;
 	} // End check for predefined textures
+
+	// The scan ran: what it added goes into the scan cache (all of it made from images of this file's lumps, or none)
+	if (useScanCache && !scanCacheUsed && TexIndexMs() - tDefs >= ScanCacheMinScanMs)
+	{
+		ScanCacheData cache;
+		const int firstLump = fileSystem.GetFirstEntry(wadnum), lastLump = fileSystem.GetLastEntry(wadnum);
+		bool cacheable = true;
+		unsigned fromBytes = 0, different = 0;
+		auto record = [&](unsigned from, unsigned to)
+		{
+			for (unsigned i = from; i < to && cacheable; i++)
+			{
+				FGameTexture *gt = Textures[i].Texture;
+				FTexture *tex = gt != nullptr ? gt->GetTexture() : nullptr;
+				FImageSource *img = tex != nullptr ? tex->GetImage() : nullptr;
+				if (img == nullptr || typeid(*tex) != typeid(FImageTexture) || img->LumpNum() < firstLump || img->LumpNum() > lastLump)
+				{
+					cacheable = false;
+					break;
+				}
+				ScanRecord r;
+				r.lump = img->LumpNum();
+				r.useType = (uint8_t)gt->GetUseType();
+				r.name = gt->GetName();
+				const int type = img->ScanCacheType();
+				const size_t bytes = img->ScanCacheHeaderBytes();
+				if (type != 0 && bytes > 0 && bytes <= ScanCacheMaxHeader && (ptrdiff_t)bytes <= fileSystem.FileLength(r.lump))
+				{
+					auto reader = fileSystem.OpenFileReader(r.lump);
+					r.header.resize(bytes);
+					if (reader.isOpen() && reader.Read(r.header.data(), (ptrdiff_t)bytes) == (ptrdiff_t)bytes)
+					{
+						// The check: the same image from the bytes alone, or this one is made from its lump
+						// (an image from the image arena, kept: once, when the cache is written)
+						FImageSource *copy = FImageSource::MakeFromScanCache(r.lump, type, r.header.data(), bytes);
+						if (copy != nullptr && img->ScanCacheSame(copy))
+						{
+							r.imageType = (uint8_t)type;
+							fromBytes++;
+						}
+						else
+						{
+							different++;
+						}
+					}
+					if (r.imageType == 0) r.header.clear();
+				}
+				cache.records.push_back(std::move(r));
+			}
+		};
+		record(scanFirst, textureXStart);
+		cache.beforeTextureX = (uint32_t)cache.records.size();
+		cache.textureXCount = textureXEnd - textureXStart;
+		record(textureXEnd, Textures.Size());
+		scanCacheState = cacheable && WriteScanCache(scanCachePath, scanCachePrefix, cache) ? "written" : "not written";
+		if (g_SelacoMode || different > 0)
+			Printf(TEXTCOLOR_GOLD "  texture scan cache of %s %s: %u textures, %u made from cached image headers, %u differed from the scan's (made from their lumps)\n",
+				fileSystem.GetResourceFileName(wadnum), scanCacheState, (unsigned)cache.records.size(), fromBytes, different);
+	}
 
 	const double tScan = TexIndexMs();
 
@@ -1565,8 +1896,8 @@ void FTextureManager::AddTexturesForWad(int wadnum, FMultipatchTextureBuilder& b
 	if (g_SelacoMode)
 	{
 		Printf(TEXTCOLOR_GOLD"Added %d textures for file %d\n", Textures.Size() - firsttexture, wadnum);
-		Printf(TEXTCOLOR_GOLD"  file %d: TEXTURDEF %s %.0f ms, lump scan %.0f ms (%d lumps probed), TEXTURES/HIRESTEX %.0f ms, hires %.0f ms, sort %.0f ms\n",
-			wadnum, defsLoaded ? "used" : "not used", tDefs - tStart, tScan - tDefs, scanned, tTextures - tScan, tHires - tTextures, TexIndexMs() - tHires);
+		Printf(TEXTCOLOR_GOLD"  file %d: TEXTURDEF %s %.0f ms, lump scan %.0f ms (%d lumps probed, scan cache %s), TEXTURES/HIRESTEX %.0f ms, hires %.0f ms, sort %.0f ms\n",
+			wadnum, defsLoaded ? "used" : "not used", tDefs - tStart, tScan - tDefs, scanned, scanCacheState, tTextures - tScan, tHires - tTextures, TexIndexMs() - tHires);
 	}
 
 	if(!defsLoaded && writeCache) WriteCacheForWad(wadnum);

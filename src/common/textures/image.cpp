@@ -472,6 +472,36 @@ FImageSource * FImageSource::GetImage(int lumpnum, bool isflat)
 }
 
 
+// (see ScanCacheType; null when the bytes do not make that type of image)
+FImageSource *FImageSource::MakeFromScanCache(int lumpnum, int type, const uint8_t *header, size_t size)
+{
+	if (lumpnum < 0 || header == nullptr || size == 0) return nullptr;
+	FileReader data;
+	if (!data.OpenMemory(header, (FileReader::Size)size)) return nullptr;
+	FImageSource *image = type == 1 ? PNGImage_TryCreate(data, lumpnum) : type == 2 ? DDSImage_TryCreate(data, lumpnum) : nullptr;
+	return image != nullptr && image->ScanCacheType() == type ? image : nullptr;
+}
+
+// (registered for the lump as GetImage does)
+FImageSource *FImageSource::CreateFromScanCache(int lumpnum, int type, const uint8_t *header, size_t size)
+{
+	if (lumpnum < 0 || header == nullptr || size == 0) return nullptr;
+
+	unsigned count = ImageForLump.Size();
+	if (count <= (unsigned)lumpnum)
+	{
+		ImageForLump.Resize(lumpnum + 1);
+		for (; count < ImageForLump.Size(); count++) ImageForLump[count] = nullptr;
+	}
+	if (ImageForLump[lumpnum] != nullptr) return ImageForLump[lumpnum];
+
+	FImageSource *image = MakeFromScanCache(lumpnum, type, header, size);
+	if (image == nullptr) return nullptr;
+	ImageForLump[lumpnum] = image;
+	return image;
+}
+
+
 FImageSource* FImageSource::CreateImageFromDef(FileReader& fr, int filetype, int lumpnum, bool *hasExtraInfo)
 {
 	static MakeFunc MakeInfo[] = {

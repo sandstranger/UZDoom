@@ -313,6 +313,20 @@ public:
 	int ReadCompressedPixels(FileReader* reader, unsigned char** data, size_t& size, size_t& unitSize, int& mipLevels) override;
 
 	bool IsGPUOnly() override { return true; }
+
+	// DDSImage_TryCreate reads the magic, the surface description and the DX10 header when there is one
+	int ScanCacheType() const override { return MadeFromHeader ? 2 : 0; }
+	size_t ScanCacheHeaderBytes() const override { return MadeFromHeader ? 4 + sizeof(DDSURFACEDESC2) + (hasDX10Header ? sizeof(DDHEADERDX10) : 0) : 0; }
+	bool ScanCacheSame(const FImageSource *other) const override
+	{
+		auto o = dynamic_cast<const FDDSTexture *>(other);
+		return o != nullptr && o->MadeFromHeader == MadeFromHeader && o->SourceLump == SourceLump &&
+			o->Width == Width && o->Height == Height && o->LeftOffset == LeftOffset && o->TopOffset == TopOffset &&
+			o->bUseGamePalette == bUseGamePalette && o->NumOfFrames == NumOfFrames && o->bMasked == bMasked && o->bTranslucent == bTranslucent &&
+			o->Format == Format && o->BlockSize == BlockSize && o->Pitch == Pitch && o->LinearSize == LinearSize &&
+			o->storedMips == storedMips && o->hasDX10Header == hasDX10Header && o->glFormat == glFormat && o->vkFormat == vkFormat;
+	}
+
 	int getGLFormat() const override { return glFormat; }
 	int getVKFormat() const override { return vkFormat; }
 
@@ -389,6 +403,7 @@ protected:
 	uint32_t LinearSize;
 	uint8_t storedMips;
 	bool hasDX10Header = false;
+	bool MadeFromHeader = false;	// (by the header constructor, see ScanCacheType)
 
 	int glFormat = 0x8E8C;	// GL_COMPRESSED_RGBA_BPTC_UNORM
 	int vkFormat = 145;		// VK_FORMAT_BC7_UNORM_BLOCK
@@ -542,6 +557,7 @@ FDDSTexture::FDDSTexture (FileReader &lump, int lumpnum, void *vsurfdesc, void* 
 	Width = uint16_t(surf->Width);
 	Height = uint16_t(surf->Height);
 	hasDX10Header = surf->PixelFormat.Flags & 0x4 && surf->PixelFormat.FourCC == ID_DX10;
+	MadeFromHeader = true;
 
 	// @Cockatrice - Only supporting BC1 and BC7 RGB/ARGB at the moment
 	// There is no use case for the other formats since BC1 with no alpha is the smallest size

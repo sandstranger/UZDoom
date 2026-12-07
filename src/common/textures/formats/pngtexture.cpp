@@ -66,6 +66,20 @@ public:
 	PalettedPixels CreatePalettedPixels(int conversion, int frame = 0) override;
 	TArray<uint8_t> ReadPalettedPixels(FileReader *lump, int conversion);
 
+	// PNGImage_TryCreate and the constructor read the lump up to the IDAT (or IEND) chunk's length and id
+	int ScanCacheType() const override { return MadeFromLump ? 1 : 0; }
+	size_t ScanCacheHeaderBytes() const override { return MadeFromLump ? (size_t)StartOfIDAT + 8 : 0; }
+	bool ScanCacheSame(const FImageSource *other) const override
+	{
+		auto o = dynamic_cast<const FPNGTexture *>(other);
+		return o != nullptr && o->MadeFromLump == MadeFromLump && o->SourceLump == SourceLump &&
+			o->Width == Width && o->Height == Height && o->LeftOffset == LeftOffset && o->TopOffset == TopOffset &&
+			o->bUseGamePalette == bUseGamePalette && o->NumOfFrames == NumOfFrames && o->bMasked == bMasked && o->bTranslucent == bTranslucent &&
+			o->BitDepth == BitDepth && o->ColorType == ColorType && o->Interlace == Interlace && o->HaveTrans == HaveTrans &&
+			(!HaveTrans || (o->NonPaletteTrans[0] == NonPaletteTrans[0] && o->NonPaletteTrans[1] == NonPaletteTrans[1] && o->NonPaletteTrans[2] == NonPaletteTrans[2])) &&
+			o->PaletteMap == PaletteMap && o->PaletteSize == PaletteSize && o->StartOfIDAT == StartOfIDAT && o->StartOfPalette == StartOfPalette;
+	}
+
 	bool SerializeForTextureDef(FILE *fp, FString &name, int useType, FGameTexture *gameTex)  override {
 		const char* fullName = fileSystem.GetFileFullName(SourceLump);
 		fprintf(fp, "%d:%s:%s:%d:%dx%d:%dx%d:%hhu:%d:%d:%d:%hu:%hu:%hu:%d:%u:%u:%d:", 0, name.GetChars(), fullName != NULL ? fullName : "-", useType, Width, Height, LeftOffset, TopOffset, BitDepth, ColorType, Interlace, (int)HaveTrans, NonPaletteTrans[0], NonPaletteTrans[1], NonPaletteTrans[2], PaletteSize, StartOfIDAT, StartOfPalette, (int)bMasked);
@@ -197,6 +211,7 @@ protected:
 	int PaletteSize = 0;
 	uint32_t StartOfIDAT = 0;
 	uint32_t StartOfPalette = 0;
+	bool MadeFromLump = false;	// (by the constructor reading the lump, see ScanCacheType)
 };
 
 FImageSource* StbImage_TryCreate(FileReader& file, int lumpnum);
@@ -412,6 +427,7 @@ FPNGTexture::FPNGTexture (FileReader &lump, int lumpnum, int width, int height,
 		lump.Read(&id, 4);
 	}
 	StartOfIDAT = (uint32_t)lump.Tell() - 8;
+	MadeFromLump = true;
 
 	switch (colortype)
 	{
