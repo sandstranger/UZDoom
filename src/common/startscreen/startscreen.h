@@ -62,6 +62,8 @@ public:
 	FStartScreen(int maxp) { MaxPos = maxp; }
 	virtual ~FStartScreen();
 	void Render(bool force = false);
+	// The redraws since the last call: how many, their time, the slowest, the averaged cost the pace follows
+	static void TakeRedrawStats(unsigned &count, double &ms, double &slowestMs, double &averageMs);
 	bool Progress(int);
 	// Moves the bar to 'pos' of GetMaxPos() (never back) and redraws.
 	void SetPosition(int pos, bool force = false);

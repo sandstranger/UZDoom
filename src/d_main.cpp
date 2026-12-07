@@ -4822,7 +4822,14 @@ static int D_DoomMain_Internal (void)
 		iwad_man = NULL;
 		if (ret != 0) return ret;
 
-		if (g_SelacoMode && !batchrun) Printf(TEXTCOLOR_YELLOW "Full startup in %.2fms\n", (I_nsTime() - startupStartNS) / 1e6);
+		if (g_SelacoMode && !batchrun)
+		{
+			unsigned redraws = 0;
+			double redrawMs = 0, slowestMs = 0, averageMs = 0;
+			FStartScreen::TakeRedrawStats(redraws, redrawMs, slowestMs, averageMs);
+			Printf("  start screen: %u redraws %.0f ms (slowest %.0f ms, the pace follows %.1f ms a redraw)\n", redraws, redrawMs, slowestMs, averageMs);
+			Printf(TEXTCOLOR_YELLOW "Full startup in %.2fms\n", (I_nsTime() - startupStartNS) / 1e6);
+		}
 
 		statDatabase.update();	// @Cockatrice - Do at least one update before the game loop
 

@@ -658,19 +658,34 @@ void FStartScreen::NetProgress(int count)
 	Render();
 }
 
+// (the redraws, for the startup timings)
+static unsigned RedrawCount;
+static uint64_t RedrawNS, RedrawSlowestNS;
+static double RedrawAverageMs;	// (the pace: not the first redraw, which makes the textures)
+
+void FStartScreen::TakeRedrawStats(unsigned &count, double &ms, double &slowestMs, double &averageMs)
+{
+	count = RedrawCount;
+	ms = RedrawNS / 1e6;
+	slowestMs = RedrawSlowestNS / 1e6;
+	averageMs = RedrawAverageMs;
+	RedrawCount = 0;
+	RedrawNS = RedrawSlowestNS = 0;
+}
+
 void FStartScreen::Render(bool force)
 {
-#ifdef __ANDROID__
-	// (every redraw is a frame on the main thread, between the loading steps: a bar at 10 fps is enough)
-	static uint64_t minwaittime = 100;
-#else
-	static uint64_t minwaittime = 30;
-#endif
+	// Do not refresh too often: this function gets called a lot more frequently than the screen can update. Every
+	// redraw is a frame on the main thread, between the loading steps, so a slow one makes the pace slower: at most
+	// a tenth of the time goes to them. The cost is averaged over the redraws (an EMA), so that one slow frame does
+	// not slow the bar down for good.
+	static unsigned redraws = 0;
+	const double minwaittime = std::max(30.0, RedrawAverageMs * 10);
 
 	auto nowtime = I_msTime();
-	// Do not refresh too often. This function gets called a lot more frequently than the screen can update.
 	if (nowtime - screen->FrameTime > minwaittime || force)
 	{
+		const uint64_t startNS = I_nsTime();
 		if (setmodeneeded)
 		{
 			setmodeneeded = false;
@@ -708,10 +723,14 @@ void FStartScreen::Render(bool force)
 		twod->End();
 		screen->Update();
 		twod->OnFrameDone();
+
+		const uint64_t costNS = I_nsTime() - startNS;
+		RedrawCount++;
+		RedrawNS += costNS;
+		RedrawSlowestNS = std::max(RedrawSlowestNS, costNS);
+		if (redraws++ > 0)
+			RedrawAverageMs = redraws == 2 ? costNS / 1e6 : RedrawAverageMs * 0.75 + costNS / 1e6 * 0.25;
 	}
-	auto newtime = I_msTime();
-	if ((newtime - nowtime) * 2 > minwaittime) // slow down drawing the start screen if we're on a slow GPU!
-		minwaittime = (newtime - nowtime) * 2;
 }
 
 FImageSource* CreateStartScreenTexture(FBitmap& srcdata);
