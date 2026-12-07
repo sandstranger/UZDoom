@@ -1439,7 +1439,12 @@ void OpenALSoundRenderer::BackgroundQueueProc()
 		bool played = false;
 
 		OpenALQueueItem playInfo;
-		while (PlayQueue.dequeue(playInfo)) {
+		for (;;) {
+			// From taking the play until it is reported: FlushPlayQueue waits on PlayLock for a play taken already
+			std::lock_guard<std::mutex> playLock(PlayLock);
+			if (!PlayQueue.dequeue(playInfo))
+				break;
+
 			if (playInfo.rolloff.RolloffType >= 0) StartSound3D(playInfo); else StartSound(playInfo);
 			played = true;
 
@@ -2364,6 +2369,11 @@ void OpenALSoundRenderer::FlushPlayQueue() {
 	while (!QuitQueueThread && PlayQueue.size()) {
 		std::this_thread::sleep_for(std::chrono::microseconds(10));
 	}
+	// An empty queue is not enough: the play the thread took last may still be starting. StopChannel then found
+	// it neither queued nor reported, left the source playing and handed it out again (OpenAL: "Setting buffer on
+	// playing or paused source", and the next sound restarted the old one there, a looping one for good).
+	// The thread holds PlayLock until the play is reported.
+	std::lock_guard<std::mutex> playLock(PlayLock);
 }
 
 void OpenALSoundRenderer::StopChannel(FISoundChannel *chan)

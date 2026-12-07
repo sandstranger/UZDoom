@@ -295,6 +295,7 @@ private:
 	TArray<OpenALSoundStream*> Streams;
 	TSQueue<OpenALQueueItem> PlayQueue;			// Fill PlayQueue to play, once played appears in PlayedQueue
 	TSQueue<OpenALPlayedItem> PlayedQueue;
+	std::mutex PlayLock;	// held by the play queue's thread from taking a play to reporting it in PlayedQueue
 
 	friend class OpenALSoundStream;
 
