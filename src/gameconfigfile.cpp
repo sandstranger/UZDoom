@@ -282,6 +282,15 @@ FGameConfigFile::FGameConfigFile ()
 			SetValueForKey ("Path", (DefaultSearchPaths[i] + "/fm_banks").GetChars(), true);
 		}
 	}
+#ifdef ANDROID
+	// The launcher's user folder holds soundfonts/uzdoom.sf2. An ini whose section was written for another folder
+	// lacks it: FluidSynth then finds no "uzdoom" patch set and the music falls back to ADL (OPL emulation).
+	if (SetSection("SoundfontSearch.Directories"))
+	{
+		EnsureValueForKey("Path", (g_pathToUserFolder + "/soundfonts").c_str());
+		EnsureValueForKey("Path", (g_pathToUserFolder + "/fm_banks").c_str());
+	}
+#endif
 
 #ifdef _WIN32
 #define PATHSEP_STR "semicolon"
