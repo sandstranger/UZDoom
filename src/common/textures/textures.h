@@ -231,6 +231,8 @@ protected:
 public:
 
 	IHardwareTexture* GetHardwareTexture(int translation, int scaleflags);
+	// (GetHardwareTexture makes a missing one: this only looks)
+	bool HasHardwareTexture(int translation, int scaleflags) { return SystemTextures.GetHardwareTexture(translation, scaleflags) != nullptr; }
 	virtual FImageSource *GetImage() const { return nullptr; }
 	void CreateUpsampledTextureBuffer(FTextureBuffer &texbuffer, bool hasAlpha, bool checkonly);
 

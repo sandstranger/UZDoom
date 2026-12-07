@@ -135,6 +135,8 @@ public:
 	virtual bool SupportRemap0() { return false; }		// Unfortunate hackery that's needed for Hexen's skies. Only the image can know about the needed parameters
 	virtual bool IsRawCompatible() { return true; }		// Same thing for mid texture compatibility handling. Can only be determined by looking at the composition data which is private to the image.
 	virtual bool IsGPUOnly() { return false; }			// @Cockatrice - Image can only exist on the GPU, and CPU manipulation of this image will not be possible. Used for DDS Compressed Textures
+	// CopyPixels may run on any thread (it only reads the lump with a reader of its own and decodes it, nothing shared)
+	virtual bool CopiesPixelsOnAnyThread() const { return false; }
 
 	// Texture scan cache (texturemanager.cpp): a PNG (1) or DDS (2) image made by its TryCreate from a lump reads only
 	// the first ScanCacheHeaderBytes() bytes of it, so CreateFromScanCache makes the same image from those bytes
@@ -256,6 +258,18 @@ public:
 	static void BeginPrecaching();
 	static void EndPrecaching();
 	static void RegisterForPrecache(FImageSource *img, bool requiretruecolor);
+
+	// Decode ahead (main thread): the images a precache is going to decode (CopyPixels, normal, frame 0), in the order
+	// it asks for them, an image as often as it will be asked for, decoded on worker threads (only images that
+	// CopiesPixelsOnAnyThread). GetCachedBitmap takes them: waits for one a worker is decoding, decodes one no worker
+	// started itself. EndDecodeAhead stops the workers and drops what was not taken.
+	struct DecodeAheadStats
+	{
+		unsigned listed = 0, threads = 0, decoded = 0, taken = 0, waited = 0;
+		double decodeMs = 0, waitMs = 0;
+	};
+	static void BeginDecodeAhead(const TArray<FImageSource *> &images);
+	static DecodeAheadStats EndDecodeAhead();
 };
 
 //==========================================================================

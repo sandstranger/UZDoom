@@ -174,6 +174,7 @@ void hw_PrecacheTexture(uint8_t *texhitlist, TMap<PClassActor*, bool> &actorhitl
 	uint64_t collectNS = 0, actorsNS = 0, markNS = 0, registerNS = 0, texturesNS = 0, endNS = 0;
 	unsigned precachedTextures = 0, precachedSprites = 0, builtModels = 0;
 	uint64_t texturePartNS = 0, spriteMaterialNS = 0, spriteQueueNS = 0;
+	FImageSource::DecodeAheadStats decodeAheadStats;
 	if (g_SelacoMode)
 	{
 		// (what came before is not this precache's)
@@ -435,6 +436,31 @@ void hw_PrecacheTexture(uint8_t *texhitlist, TMap<PClassActor*, bool> &actorhitl
 		precache.Reset();
 		precache.Clock();
 
+		// The images the loop below decodes to upload the textures now (each material layer without a hardware
+		// texture, as PrecacheMaterial goes through them), decoded ahead on worker threads in the loop's order. (Before
+		// the images are registered: that makes the base layers' hardware textures.)
+		{
+			TArray<FImageSource *> decodeList;
+			for (int i = cnt - 1; i >= 0; i--)
+			{
+				auto gtex = TexMan.GameByIndex(i);
+				if (gtex == nullptr || !(texhitlist[i] & (FTextureManager::HIT_Wall | FTextureManager::HIT_Flat | FTextureManager::HIT_Sky))) continue;
+				if (gtex->GetUseType() == ETextureType::SWCanvas) continue;
+				int scaleflags = 0;
+				if (shouldUpscale(gtex, UF_Texture)) scaleflags |= CTF_Upscale;
+				FMaterial *mat = FMaterial::ValidateTexture(gtex, scaleflags);
+				if (mat == nullptr || (mat->GetScaleFlags() & CTF_Indexed)) continue;
+				for (auto &layer : mat->GetLayerArray())
+				{
+					auto layerTex = dynamic_cast<FImageTexture *>(layer.layerTexture);
+					if (layerTex == nullptr || layerTex->GetNoRemap0() || layerTex->isHardwareCanvas()) continue;
+					if (layerTex->HasHardwareTexture(0, layer.scaleFlags)) continue;	// (uploaded before)
+					decodeList.Push(layerTex->GetImage());
+				}
+			}
+			FImageSource::BeginDecodeAhead(decodeList);
+		}
+
 		FImageSource::BeginPrecaching();
 
 		// cache all used images
@@ -481,6 +507,7 @@ void hw_PrecacheTexture(uint8_t *texhitlist, TMap<PClassActor*, bool> &actorhitl
 		}
 
 		texturesNS = I_nsTime();
+		decodeAheadStats = FImageSource::EndDecodeAhead();
 		FImageSource::EndPrecaching();
 		endNS = I_nsTime();
 		
@@ -519,6 +546,9 @@ void hw_PrecacheTexture(uint8_t *texhitlist, TMap<PClassActor*, bool> &actorhitl
 		Printf("  texture precache: the textures %.0f ms, the sprites' materials %.0f ms and queueing %.0f ms (%s), %u images decoded for the GPU %.0f ms\n",
 			texturePartNS / 1e6, spriteMaterialNS / 1e6, spriteQueueNS / 1e6,
 			screen->SupportsBackgroundCache() ? "queued for the texture thread" : "uploaded now", decoded, decodedMs);
+		const auto &da = decodeAheadStats;
+		Printf("  texture precache: %u images decoded ahead on %u threads (%u listed) %.0f ms of decoding, %u taken, "
+			"%u waited for %.0f ms\n", da.decoded, da.threads, da.listed, da.decodeMs, da.taken, da.waited, da.waitMs);
 		const ETC2Cache::Stats st = ETC2Cache::TakeStats();
 		Printf("  ETC2 cache: %u from RAM, %u from disk (%.1f MB) and %u missed %.0f ms, %.1f MB hashed %.0f ms, %u transcoded %.0f ms, "
 			"cache folder walked (%u files) %.0f ms\n",

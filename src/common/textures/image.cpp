@@ -24,6 +24,14 @@
 
 #include <climits>
 #include <cstring>
+#include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <unordered_map>
+#include <vector>
 
 #include "basics.h"
 #include "bitmap.h"
@@ -65,6 +73,194 @@ struct PrecacheDataRgba
 // TMap doesn't handle this kind of data well.  std::map neither. The linear search is still faster, even for a few 100 entries because it doesn't have to access the heap as often..
 TArray<PrecacheDataPaletted> precacheDataPaletted;
 TArray<PrecacheDataRgba> precacheDataRgba;
+
+//===========================================================================
+//
+// Decode ahead (FImageSource::BeginDecodeAhead): worker threads decode the listed images in their order, as far
+// ahead of the main thread as the memory budget lets them; GetCachedBitmap (on the thread that began it) takes them.
+// Every state change is under the lock.
+//
+//===========================================================================
+
+namespace
+{
+	uint64_t DecodeAheadNow()
+	{
+		return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+	}
+
+	struct DecodeAheadItem
+	{
+		enum { Waiting, Decoding, Decoded, Failed, Done };
+		FImageSource *image = nullptr;
+		int uses = 0;			// (GetCachedBitmap calls still to serve)
+		int state = Waiting;
+		FBitmap pixels;
+		int trans = 0;
+	};
+
+	struct DecodeAhead
+	{
+		std::unique_ptr<DecodeAheadItem[]> items;
+		unsigned count = 0;
+		std::unordered_map<int, unsigned> index;	// image ID -> item (not changed while the workers run)
+		std::vector<std::thread> threads;
+		std::thread::id owner;
+		std::mutex lock;
+		std::condition_variable changed;
+		unsigned next = 0;			// the first item no worker took yet
+		size_t heldBytes = 0;		// decoded and not taken + being decoded (with the PNG's raw rows)
+		size_t budget = 0;
+		bool stop = false;
+		FImageSource::DecodeAheadStats stats;
+		uint64_t decodeNS = 0, waitNS = 0;
+
+		static size_t DecodingBytes(const DecodeAheadItem &it) { return (size_t)it.image->GetWidth() * it.image->GetHeight() * 8; }
+		static size_t DecodedBytes(const DecodeAheadItem &it) { return (size_t)it.image->GetWidth() * it.image->GetHeight() * 4; }
+
+		void Worker()
+		{
+			for (;;)
+			{
+				DecodeAheadItem *it = nullptr;
+				{
+					std::unique_lock<std::mutex> l(lock);
+					for (;;)
+					{
+						while (next < count && items[next].state != DecodeAheadItem::Waiting) next++;
+						if (stop || next >= count) return;
+						// (always one at a time when nothing is held, however large)
+						if (heldBytes == 0 || heldBytes + DecodingBytes(items[next]) <= budget) break;
+						changed.wait(l);
+					}
+					it = &items[next++];
+					it->state = DecodeAheadItem::Decoding;
+					heldBytes += DecodingBytes(*it);
+				}
+				const uint64_t t0 = DecodeAheadNow();
+				FBitmap bmp;
+				int trans = 0;
+				bool ok = true;
+				try
+				{
+					bmp.Create(it->image->GetWidth(), it->image->GetHeight());
+					trans = it->image->CopyPixels(&bmp, FImageSource::normal, 0);
+				}
+				catch (...)
+				{
+					ok = false;	// (the main thread decodes it itself and gets the error there, as without this)
+				}
+				const uint64_t t1 = DecodeAheadNow();
+				{
+					std::lock_guard<std::mutex> l(lock);
+					heldBytes -= DecodingBytes(*it);
+					decodeNS += t1 - t0;
+					if (ok)
+					{
+						it->pixels = std::move(bmp);
+						it->trans = trans;
+						it->state = DecodeAheadItem::Decoded;
+						heldBytes += DecodedBytes(*it);
+						stats.decoded++;
+					}
+					else it->state = DecodeAheadItem::Failed;
+				}
+				changed.notify_all();
+			}
+		}
+
+		// GetCachedBitmap's (normal, frame 0) for image: true with its pixels, false: decode it as usual
+		bool Take(FImageSource *image, FBitmap &ret, int &trans)
+		{
+			if (std::this_thread::get_id() != owner) return false;
+			auto found = index.find(image->GetId());
+			if (found == index.end()) return false;
+			DecodeAheadItem &it = items[found->second];
+			std::unique_lock<std::mutex> l(lock);
+			if (it.state == DecodeAheadItem::Waiting)
+			{
+				// no worker got to it yet: the caller decodes it (the further uses are not served either)
+				it.state = DecodeAheadItem::Done;
+				return false;
+			}
+			if (it.state == DecodeAheadItem::Decoding)
+			{
+				const uint64_t t0 = DecodeAheadNow();
+				changed.wait(l, [&] { return it.state != DecodeAheadItem::Decoding; });
+				waitNS += DecodeAheadNow() - t0;
+				stats.waited++;
+			}
+			if (it.state != DecodeAheadItem::Decoded) return false;
+			trans = it.trans;
+			stats.taken++;
+			if (--it.uses > 0)
+			{
+				ret.Copy(it.pixels, true);	// (an own copy for every use, as a decode gives)
+			}
+			else
+			{
+				ret = std::move(it.pixels);
+				it.state = DecodeAheadItem::Done;
+				heldBytes -= DecodedBytes(it);
+				l.unlock();
+				changed.notify_all();
+			}
+			return true;
+		}
+	};
+
+	DecodeAhead *decodeAhead;
+}
+
+void FImageSource::BeginDecodeAhead(const TArray<FImageSource *> &images)
+{
+	EndDecodeAhead();
+	auto da = std::make_unique<DecodeAhead>();
+	std::vector<FImageSource *> order;
+	for (auto image : images)
+	{
+		if (image == nullptr || !image->CopiesPixelsOnAnyThread() || image->IsGPUOnly() || image->NumOfFrames != 1 ||
+			image->Width <= 0 || image->Height <= 0) continue;
+		auto ins = da->index.emplace(image->ImageID, (unsigned)order.size());
+		if (ins.second) order.push_back(image);
+	}
+	da->stats.listed = (unsigned)order.size();
+	if (order.empty()) return;
+	da->count = (unsigned)order.size();
+	da->items.reset(new DecodeAheadItem[da->count]);
+	for (unsigned i = 0; i < da->count; i++) da->items[i].image = order[i];
+	for (auto image : images)
+	{
+		auto found = image != nullptr ? da->index.find(image->ImageID) : da->index.end();
+		if (found != da->index.end()) da->items[found->second].uses++;
+	}
+	// (32-bit: the whole process lives in 4 GB of address space)
+	da->budget = sizeof(void *) == 4 ? (size_t)96 << 20 : (size_t)256 << 20;
+	da->owner = std::this_thread::get_id();
+	const unsigned cores = std::max(1u, std::thread::hardware_concurrency());
+	const unsigned threads = std::min({ da->count, std::max(1u, cores - 1), 6u });
+	da->stats.threads = threads;
+	decodeAhead = da.release();
+	for (unsigned i = 0; i < threads; i++) decodeAhead->threads.emplace_back([] { decodeAhead->Worker(); });
+}
+
+FImageSource::DecodeAheadStats FImageSource::EndDecodeAhead()
+{
+	DecodeAheadStats stats;
+	if (decodeAhead == nullptr) return stats;
+	std::unique_ptr<DecodeAhead> da(decodeAhead);
+	{
+		std::lock_guard<std::mutex> l(da->lock);
+		da->stop = true;
+	}
+	da->changed.notify_all();
+	for (auto &t : da->threads) t.join();
+	decodeAhead = nullptr;
+	stats = da->stats;
+	stats.decodeMs = da->decodeNS / 1e6;
+	stats.waitMs = da->waitNS / 1e6;
+	return stats;
+}
 
 //===========================================================================
 //
@@ -276,6 +472,11 @@ FBitmap FImageSource::GetCachedBitmap(const PalEntry *remap, int conversion, int
 	else
 	{
 		if (conversion == luminance) conversion = normal;	// luminance has no meaning for true color.
+		if (decodeAhead != nullptr && conversion == normal && frame == 0 && decodeAhead->Take(this, ret, trans))
+		{
+			if (ptrans) *ptrans = trans;
+			return ret;
+		}
 		// Do we have this image in the cache?
 		unsigned index = conversion != normal? UINT_MAX : precacheDataRgba.FindEx([=](PrecacheDataRgba &entry) { return entry.ImageID == imageID && entry.Frame == frame; });
 		if (index < precacheDataRgba.Size())
