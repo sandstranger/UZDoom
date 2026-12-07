@@ -74,6 +74,7 @@
 #include "p_lnspec.h"
 #include "d_main.h"
 #include "selaco.h"
+#include "memstats.h"
 
 extern AActor *SpawnMapThing (int index, FMapThing *mthing, int position);
 
@@ -618,6 +619,8 @@ void P_SetupLevel(FLevelLocals *Level, int position, bool newGame, int mapVersio
 	{
 		PrecacheLevel(Level);
 		S_PrecacheLevel(Level);
+		char memstats[256];
+		Printf("%s\n", I_MemoryStats(memstats, sizeof(memstats)));
 	}
 
 	if (deathmatch)

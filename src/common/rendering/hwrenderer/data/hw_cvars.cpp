@@ -27,6 +27,7 @@
 #include "hw_cvars.h"
 #include "menu.h"
 #include "printf.h"
+#include "selaco.h"
 #include <algorithm>
 
 CUSTOM_CVAR(Int, gl_fogmode, 2, CVAR_ARCHIVE | CVAR_NOINITCALL)
@@ -169,6 +170,40 @@ CUSTOM_CVARD(Int, gl_texture_quality, 0, CVAR_ARCHIVE | CVAR_GLOBALCONFIG | CVAR
 }
 
 CVAR(Bool, gl_precache_actors, true, CVAR_ARCHIVE)
+
+// The largest size of a world texture (walls, flats, sprites, model skins: the mipmapped ones; not 2D graphics),
+// larger ones are uploaded at half the size until they fit (0: no limit). 1024 on 32-bit builds: the textures, the GPU
+// driver's mappings, the Java heap and the libraries share 4 GB of address space there, and Selaco's 2048 x 2048
+// textures ran out of it on its first level. Not saved (the config file is shared with the 64-bit build); takes effect
+// for the textures loaded after the change.
+CUSTOM_CVARD(Int, gl_texture_maxsize, sizeof(void *) == 4 ? 1024 : 0, CVAR_GLOBALCONFIG | CVAR_NOINITCALL,
+	"largest world texture size (0 = no limit), larger ones are uploaded at half the size until they fit")
+{
+	if (self < 0) self = 0;
+	else if (self > 0 && self < 64) self = 64;
+}
+
+int hw_TextureQuality()
+{
+	int quality = gl_texture_quality;
+	if (sizeof(void *) == 4 && g_SelacoMode && quality < 1)
+		quality = 1;
+	return quality;
+}
+
+int hw_TextureSkipLevels(int w, int h, int levels, bool reduceQuality, bool world)
+{
+	if (levels <= 1)
+		return 0;
+	int skip = reduceQuality ? hw_TextureQuality() : 0;
+	const int maxSize = gl_texture_maxsize;
+	if (world && maxSize > 0)
+	{
+		while (skip < levels - 1 && std::max(w >> skip, h >> skip) > maxSize)
+			skip++;
+	}
+	return std::clamp(skip, 0, levels - 1);
+}
 
 CUSTOM_CVAR(Int, gl_shadowmap_filter, 1, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
 {

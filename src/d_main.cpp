@@ -127,6 +127,7 @@
 #include "a_lightgroup.h"
 #include "statdb.h"
 #include "selaco.h"
+#include "memstats.h"
 
 #ifdef __unix__
 #include "i_system.h"  // for SHARE_DIR
@@ -2971,7 +2972,8 @@ static void CheckDefaultSkill()
 
 static void NewFailure ()
 {
-	I_FatalError ("Failed to allocate memory from system heap");
+	static char memstats[256];	// (not on the heap: it is full)
+	I_FatalError ("Failed to allocate memory from system heap\n%s", I_MemoryStats(memstats, sizeof(memstats)));
 }
 
 //==========================================================================

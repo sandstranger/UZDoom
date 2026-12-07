@@ -30,6 +30,15 @@ EXTERN_CVAR(Bool,gl_enhanced_nightvision)
 EXTERN_CVAR(Int, screenblocks);
 EXTERN_CVAR(Int, gl_texture_filter)
 EXTERN_CVAR(Int, gl_texture_quality)
+EXTERN_CVAR(Int, gl_texture_maxsize)
+
+// gl_texture_quality as the renderers apply it (the levels dropped from the GPU only images marked CTF_ReduceQuality:
+// sprites, decals). Selaco on a 32-bit build drops at least one (half the size, a quarter of the memory): its sprites
+// did not fit the 4 GB address space. Not written into the CVAR, the config file is shared with the 64-bit build.
+int hw_TextureQuality();
+// The mip levels to leave out of an image of w x h with `levels` levels: gl_texture_quality's (reduceQuality), and
+// for a world texture (mipmapped) enough to bring it within gl_texture_maxsize
+int hw_TextureSkipLevels(int w, int h, int levels, bool reduceQuality, bool world);
 EXTERN_CVAR(Float, gl_texture_filter_anisotropic)
 EXTERN_CVAR(Int, gl_texture_format)
 EXTERN_CVAR(Bool, gl_usefb)

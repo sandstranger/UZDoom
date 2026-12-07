@@ -1164,6 +1164,7 @@ set (PCH_SOURCES
 	common/engine/d_event.cpp
 	common/engine/date.cpp
 	common/engine/stats.cpp
+	common/engine/memstats.cpp
 	common/engine/sc_man.cpp
 	common/engine/palettecontainer.cpp
 	common/engine/stringtable.cpp

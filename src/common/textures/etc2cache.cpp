@@ -68,6 +68,9 @@ namespace
 	static_assert(sizeof(EtcCacheHeader) == 24, "no padding in the header");
 	const uint32_t CacheVersion = 1;
 	const size_t MaxQueuedJobs = 64;
+	// (each queued write holds a copy of its texture: a level's worth of transcodes must not pile up in memory while
+	// the writer catches up - a 2048 x 2048 chain is 5.3 MB)
+	const size_t MaxQueuedBytes = sizeof(void *) == 4 ? (size_t(32) << 20) : (size_t(128) << 20);
 
 	// launcher settings (Android, JNA from its own thread): published atomically, the folder never freed
 	std::atomic<int> LauncherEnable{ -1 };	// -1: not given (the CVAR decides)
@@ -98,6 +101,7 @@ namespace
 		std::mutex diskMutex;
 		std::condition_variable diskCV;
 		std::deque<WriteJob> jobs;
+		size_t jobBytes = 0;
 		std::thread *writer = nullptr;
 		bool diskReady = false, stopping = false;
 		std::string dir;
@@ -211,6 +215,7 @@ namespace
 				return;	// stopping, nothing left to write
 			WriteJob job = std::move(S.jobs.front());
 			S.jobs.pop_front();
+			S.jobBytes -= job.data.size();
 			const std::string path = FilePath(S.dir, job.hash);
 			lock.unlock();
 			WriteFile(job, path);
@@ -304,11 +309,12 @@ void ETC2Cache::Put(uint64_t hash, const void *etc2, size_t size)
 
 	std::lock_guard<std::mutex> lock(S.diskMutex);
 	StartDisk();
-	if (S.stopping || S.jobs.size() >= MaxQueuedJobs)
+	if (S.stopping || S.jobs.size() >= MaxQueuedJobs || (S.jobBytes > 0 && S.jobBytes + size > MaxQueuedBytes))
 		return;	// (a full queue: this one is transcoded again next time)
 	if (S.writer == nullptr)
 		S.writer = new std::thread(WriterThread);	// (never destroyed, see above)
 	S.jobs.push_back({ hash, std::vector<uint8_t>((const uint8_t *)etc2, (const uint8_t *)etc2 + size) });
+	S.jobBytes += size;
 	S.diskCV.notify_one();
 }
 

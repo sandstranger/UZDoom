@@ -178,6 +178,7 @@ private:
 		bool SOFT_source_resampler : 1;
 		bool SOFT_source_spatialize : 1;
 		bool SOFT_UHJ : 1;
+		bool EXT_IMA4 : 1;
 	} AL;
 
 	// EFX Extension function pointer variables. Loaded after context creation

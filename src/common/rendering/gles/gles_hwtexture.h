@@ -69,6 +69,9 @@ private:
 
 	int glTextureBytes;
 	bool mipmapped = false;
+	size_t texMemory = 0;	// (the GPU memory of its levels: StatTextureBytes, the memory statistics)
+
+	void SetTextureBytes(size_t bytes);
 
 public:
 	FHardwareTexture(int numchannels = 4, bool disablefilter = false)
@@ -93,7 +96,7 @@ public:
 	uint8_t* MapBuffer();
 
 	unsigned int CreateTexture(unsigned char* buffer, int w, int h, int texunit, bool mipmap, const char* name, bool noGLSwizzle = false);
-	bool CreateCompressed(FImageSource* src, int texunit);
+	bool CreateCompressed(FImageSource* src, int texunit, bool reduceQuality, bool world);
 	unsigned int CreateCompressedTexture(unsigned char* buffer, int w, int h, int texunit, bool mipmap, CompressionFormat format, const char* name);
 	void Finalize() { }
 	unsigned int GetTextureHandle()

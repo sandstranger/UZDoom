@@ -69,6 +69,8 @@ private:
 		OBJSurface(FTextureID skin): numTris(0), numFaces(0), vbStart(0), faceStart(0), tris(nullptr), skin(skin) {}
 	};
 
+	// The geometry (verts .. faces) is only in memory while the vertex buffer is built: Load parses the file
+	// (the surfaces and their skins stay), BuildVertexBuffer reads it again, as the MD3 models do.
 	TArray<FVector3> verts;
 	TArray<FVector3> norms;
 	TArray<FVector2> uvs;
@@ -76,7 +78,12 @@ private:
 	TArray<OBJSurface> surfaces;
 	FScanner sc;
 	TArray<OBJTriRef>* vertFaces;
+	int objLump = -1;	// (not mLumpNum: the background model loaders take only the formats with LoadGeometry)
+	bool geometryLoaded = false;
 
+	bool Parse(const char* fn, int lumpnum, const char* buffer, int length, bool geometryOnly);
+	bool ReloadGeometry();
+	void FreeGeometry();
 	int ResolveIndex(int origIndex, FaceElement el);
 	template<typename T, size_t L> void ParseVector(TArray<T> &array);
 	bool ParseFaceSide(const FString &side, OBJFace &face, int sidx);

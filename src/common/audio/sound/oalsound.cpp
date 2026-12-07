@@ -24,7 +24,10 @@
 
 #include <functional>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <climits>
+#include <cmath>
 
 #include "c_cvars.h"
 #include "cmdlib.h"
@@ -33,6 +36,7 @@
 #include "printf.h"
 #include "stats.h"
 #include "selaco.h"
+#include "memstats.h"
 
 #include "g_levellocals.h"
 
@@ -182,6 +186,174 @@ static constexpr ALenum GetFormat(SampleType stype, ChannelConfig chans)
 		if(chans == ChannelConfig_Stereo) return AL_FORMAT_STEREO_FLOAT32;
 	}
 	return AL_NONE;
+}
+
+//==========================================================================
+//
+// The memory of the sounds
+//
+// A decoded sound is PCM in OpenAL's buffer for as long as it stays loaded (Selaco: 3.2 GB of PCM16 for its 418 MB
+// of Ogg Vorbis). Two things make it smaller:
+// - the sounds above the device's rate (Selaco: ~440 at 96 and 192 kHz) at an integer fraction of their rate, not
+//   below the device's: OpenAL resamples them to the device's rate anyway;
+// - snd_adpcm (32-bit builds, where the 4 GB address space is shared with the textures and the GPU driver): the
+//   long sounds stored as IMA4 ADPCM, a quarter of PCM16 (OpenAL Soft keeps them as they are and decodes them while
+//   mixing), with a little hiss on quiet sounds.
+//
+//==========================================================================
+
+// (the sounds of at least this much PCM16: 256 KB, ~1.4 s of 48 kHz stereo; the short ones keep their quality)
+static const unsigned AdpcmMinBytes = 256 * 1024;
+CVARD(Bool, snd_adpcm, sizeof(void *) == 4, CVAR_GLOBALCONFIG,
+	"long sounds stored as IMA4 ADPCM (a quarter of the memory, a little hiss) - for the sounds loaded afterwards")
+
+static void CountSoundBuffer(ALuint buffer, int sign)
+{
+	ALint size = 0;
+	alGetBufferi(buffer, AL_SIZE, &size);
+	if (size > 0)
+		StatSoundBytes.fetch_add(sign * (int64_t)size, std::memory_order_relaxed);	// (memstats)
+}
+
+// The sample frames of an Ogg stream (Vorbis, Opus): the granule position of its last page, 0 if not an Ogg stream
+// or not plausible (the decoded size is then found by reading)
+static size_t OggStreamFrames(const uint8_t *data, size_t length)
+{
+	if (length < 27 || memcmp(data, "OggS", 4) != 0)
+		return 0;
+	const size_t lowest = length > 65536 ? length - 65536 : 0;
+	for (size_t pos = length - 27 + 1; pos-- > lowest;)
+	{
+		if (memcmp(data + pos, "OggS", 4) != 0 || data[pos + 4] != 0)
+			continue;
+		int64_t granule = 0;
+		for (int i = 7; i >= 0; i--)
+			granule = (granule << 8) | data[pos + 6 + i];
+		// (at most 64 frames per byte of the stream: far above any Vorbis ratio, below a bogus value)
+		return granule > 0 && (uint64_t)granule <= (uint64_t)length * 64 ? (size_t)granule : 0;
+	}
+	return 0;
+}
+
+// Interleaved PCM16 at 1/factor of its rate: a Hann windowed sinc low-pass at the new Nyquist frequency (the
+// transition band ends above it; what aliases lands above 20 kHz at the usual rates), the edges repeated
+static void DecimatePCM16(const int16_t *in, size_t frames, int channels, int factor, TArray<uint8_t> &out)
+{
+	const int half = 16 * factor, taps = 2 * half + 1;
+	TArray<float> h(taps, true);
+	const double fc = 0.5 / factor;
+	double sum = 0;
+	for (int k = 0; k < taps; k++)
+	{
+		const double n = k - half;
+		const double sinc = n == 0 ? 2 * fc : sin(2 * M_PI * fc * n) / (M_PI * n);
+		const double w = 0.5 - 0.5 * cos(2 * M_PI * k / (taps - 1));
+		h[k] = (float)(sinc * w);
+		sum += h[k];
+	}
+	for (auto &c : h)
+		c = (float)(c / sum);
+
+	const size_t outFrames = frames / factor;
+	out.Resize(unsigned(outFrames * channels * sizeof(int16_t)));
+	int16_t *o = (int16_t *)out.Data();
+	for (size_t i = 0; i < outFrames; i++)
+	{
+		const ptrdiff_t first = (ptrdiff_t)(i * factor) - half;
+		const bool inside = first >= 0 && first + taps <= (ptrdiff_t)frames;
+		for (int c = 0; c < channels; c++)
+		{
+			float acc = 0;
+			if (inside)
+			{
+				const int16_t *p = in + first * channels + c;
+				for (int k = 0; k < taps; k++)
+					acc += h[k] * p[k * channels];
+			}
+			else
+			{
+				for (int k = 0; k < taps; k++)
+				{
+					const ptrdiff_t j = std::clamp<ptrdiff_t>(first + k, 0, (ptrdiff_t)frames - 1);
+					acc += h[k] * in[j * channels + c];
+				}
+			}
+			o[i * channels + c] = (int16_t)std::clamp((int)lrintf(acc), -32768, 32767);
+		}
+	}
+}
+
+// IMA4 ADPCM as OpenAL Soft decodes it (core/voice.cpp, LoadSamples<IMA4Data>): blocks of ImaBlockFrames sample
+// frames (its default block alignment), per channel a header (the first sample, int16, and the step index, int16)
+// then the other samples as nibbles, low one first, in words of 4 bytes per channel (8 samples) interleaved
+static const unsigned ImaBlockFrames = 65;
+
+static const int ImaStepSize[89] = {
+	7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107,
+	118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963,
+	1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894,
+	6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22358, 24633, 27086, 29794,
+	32767
+};
+static const int ImaIndexAdjust[8] = { -1, -1, -1, -1, 2, 4, 6, 8 };
+
+// The code for target, with the decoder's state (sample, index) advanced as the decoder does: the sample moves by
+// (2m+1) * step / 8 (integer division) for the magnitude m, then is clamped to 16 bits
+static int ImaEncodeSample(int &sample, int &index, int target)
+{
+	const int step = ImaStepSize[index];
+	const int delta = target - sample;
+	const int sign = delta < 0 ? 8 : 0;
+	const int estimate = std::clamp((8 * std::abs(delta) / step - 1) / 2, 0, 7);
+	int best = estimate, bestErr = INT_MAX;
+	for (int m = std::max(0, estimate - 1); m <= std::min(7, estimate + 1); m++)
+	{
+		const int diff = (2 * m + 1) * step / 8;
+		const int err = std::abs(target - std::clamp(sign ? sample - diff : sample + diff, -32768, 32767));
+		if (err < bestErr)
+		{
+			bestErr = err;
+			best = m;
+		}
+	}
+	const int diff = (2 * best + 1) * step / 8;
+	sample = std::clamp(sign ? sample - diff : sample + diff, -32768, 32767);
+	index = std::clamp(index + ImaIndexAdjust[best], 0, 88);
+	return best | sign;
+}
+
+// Interleaved PCM16 (1 or 2 channels) to IMA4: whole blocks, the last one padded with the last sample
+static void EncodeIMA4(const int16_t *in, size_t frames, int channels, TArray<uint8_t> &out)
+{
+	const size_t blocks = (frames + ImaBlockFrames - 1) / ImaBlockFrames;
+	const size_t blockBytes = ((ImaBlockFrames - 1) / 2 + 4) * channels;
+	out.Resize(unsigned(blocks * blockBytes));
+	memset(out.Data(), 0, out.Size());
+	int sample[2] = { 0, 0 }, index[2] = { 0, 0 };
+	auto at = [&](size_t frame, int c) -> int { return in[std::min(frame, frames - 1) * channels + c]; };
+
+	for (size_t b = 0; b < blocks; b++)
+	{
+		uint8_t *block = out.Data() + b * blockBytes;
+		const size_t first = b * ImaBlockFrames;
+		for (int c = 0; c < channels; c++)
+		{
+			sample[c] = at(first, c);
+			block[c * 4 + 0] = uint8_t(sample[c] & 0xff);
+			block[c * 4 + 1] = uint8_t((sample[c] >> 8) & 0xff);
+			block[c * 4 + 2] = uint8_t(index[c]);
+			block[c * 4 + 3] = 0;
+		}
+		uint8_t *nibbles = block + 4 * channels;
+		for (unsigned n = 0; n < ImaBlockFrames - 1; n++)
+		{
+			for (int c = 0; c < channels; c++)
+			{
+				const int code = ImaEncodeSample(sample[c], index[c], at(first + 1 + n, c));
+				nibbles[(n / 8) * 4 * channels + c * 4 + ((n >> 1) & 3)] |= uint8_t(code << ((n & 1) * 4));
+			}
+		}
+	}
 }
 
 static ALenum checkALError(const char *fn, unsigned int ln)
@@ -940,6 +1112,7 @@ OpenALSoundRenderer::OpenALSoundRenderer()
 	AL.SOFT_source_resampler = !!alIsExtensionPresent("AL_SOFT_source_resampler");
 	AL.SOFT_source_spatialize = !!alIsExtensionPresent("AL_SOFT_source_spatialize");
 	AL.SOFT_UHJ = !!alIsExtensionPresent("AL_SOFT_UHJ");
+	AL.EXT_IMA4 = !!alIsExtensionPresent("AL_EXT_IMA4");
 
 	// Speed of sound is in units per second. Presuming we want to simulate a
 	// typical speed of sound of 343.3 meters per second, multiply it by the
@@ -1450,6 +1623,7 @@ SoundHandle OpenALSoundRenderer::LoadSoundRaw(uint8_t *sfxdata, int length, int 
 		getALError();
 		return retval;
 	}
+	CountSoundBuffer(buffer, 1);
 
 	if((loopstart > 0 || loopend > 0) && AL.SOFT_loop_points)
 	{
@@ -1514,30 +1688,69 @@ SoundHandle OpenALSoundRenderer::LoadSound(uint8_t *sfxdata, int length, int def
 	unsigned total = 0;
 	unsigned got;
 
-	data.resize(total + 32768);
-	while ((got = (unsigned)SoundDecoder_Read(decoder, (char*)&data[total], data.size() - total)) > 0)
+	// One allocation of the decoded size where it is known (Ogg), instead of a buffer that doubles (twice a long
+	// sound's PCM, tens of MB, at once)
+	const size_t knownFrames = OggStreamFrames(sfxdata, length);
+	data.Resize(knownFrames > 0 && knownFrames < 0x40000000u / 8 ? unsigned(knownFrames * samplesize + 32768) : 32768);
+	for (;;)
 	{
+		if (data.Size() - total < 16384)
+			data.Resize(total + std::max(total / 2, 65536u));
+		got = (unsigned)SoundDecoder_Read(decoder, (char*)&data[total], data.Size() - total);
+		if (got == 0)
+			break;
 		total += got;
-		data.resize(total * 2);
 	}
-	data.resize(total);
+	data.Resize(total);
+	SoundDecoder_Close(decoder);
 	if (total == 0)
 	{
 		return retval;
 	}
-	SoundDecoder_Close(decoder);
+
+	const int channels = ChannelCount(chans);
+	if (type == SampleType_Int16)
+	{
+		// Above the device's rate: at an integer fraction of it, not below the device's (sample loop points follow)
+		ALCint deviceRate = 0;
+		alcGetIntegerv(Device, ALC_FREQUENCY, 1, &deviceRate);
+		int factor = deviceRate > 0 ? srate / deviceRate : 1;
+		while (factor > 1 && srate % factor != 0)
+			factor--;
+		if (factor > 1)
+		{
+			TArray<uint8_t> low;
+			DecimatePCM16((const int16_t *)data.Data(), total / samplesize, channels, factor, low);
+			data = std::move(low);
+			srate /= factor;
+			if (startass) loop_start /= factor;
+			if (endass && loop_end != ~0u) loop_end /= factor;
+		}
+	}
 
 	ALenum err;
 	ALuint buffer = 0;
 	alGenBuffers(1, &buffer);
-	alBufferData(buffer, format, &data[0], (ALsizei)data.size(), srate);
-	if((err=getALError()) != AL_NO_ERROR)
+	bool buffered = false;
+	if (type == SampleType_Int16 && snd_adpcm && AL.EXT_IMA4 && data.Size() >= AdpcmMinBytes)
 	{
-		Printf("Failed to buffer data: %s\n", alGetString(err));
-		alDeleteBuffers(1, &buffer);
-		getALError();
-		return retval;
+		TArray<uint8_t> ima;
+		EncodeIMA4((const int16_t *)data.Data(), data.Size() / samplesize, channels, ima);
+		alBufferData(buffer, channels == 1 ? AL_FORMAT_MONO_IMA4 : AL_FORMAT_STEREO_IMA4, ima.Data(), (ALsizei)ima.Size(), srate);
+		buffered = getALError() == AL_NO_ERROR;	// (else as PCM)
 	}
+	if (!buffered)
+	{
+		alBufferData(buffer, format, &data[0], (ALsizei)data.size(), srate);
+		if((err=getALError()) != AL_NO_ERROR)
+		{
+			Printf("Failed to buffer data: %s\n", alGetString(err));
+			alDeleteBuffers(1, &buffer);
+			getALError();
+			return retval;
+		}
+	}
+	CountSoundBuffer(buffer, 1);
 
 	if (!startass) loop_start = Scale(loop_start, srate, 1000);
 	if (!endass && loop_end != ~0u) loop_end = Scale(loop_end, srate, 1000);
@@ -1581,6 +1794,7 @@ void OpenALSoundRenderer::UnloadSound(SoundHandle sfx)
 		schan = schan->NextChan;
 	}
 
+	CountSoundBuffer(buffer, -1);
 	alDeleteBuffers(1, &buffer);
 	getALError();
 }

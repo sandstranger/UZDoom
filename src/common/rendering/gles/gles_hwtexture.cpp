@@ -36,7 +36,9 @@
 #include "etc2cache.h"
 #include "filesystem.h"
 #include "image.h"
+#include "memstats.h"
 #include <algorithm>
+#include <vector>
 
 EXTERN_CVAR(Int, gl_texture_etc2_transcode)
 
@@ -64,6 +66,37 @@ TexFilter_s TexFilter[] = {
 //
 //===========================================================================
 unsigned int FHardwareTexture::lastbound[FHardwareTexture::MAX_TEXTURES];
+
+void FHardwareTexture::SetTextureBytes(size_t bytes)
+{
+	StatTextureBytes.fetch_add((int64_t)bytes - (int64_t)texMemory, std::memory_order_relaxed);
+	texMemory = bytes;
+}
+
+//===========================================================================
+//
+// A BGRA image at half the size (2x2 pixels averaged, 1x2 / 2x1 at an odd edge: as the ETC2 encoder's mip levels)
+//
+//===========================================================================
+
+static void HalveBGRA(const uint8_t *src, int w, int h, std::vector<uint8_t> &out)
+{
+	const int nw = std::max(1, w >> 1), nh = std::max(1, h >> 1);
+	out.resize((size_t)nw * nh * 4);
+	for (int y = 0; y < nh; y++)
+	{
+		const int y0 = std::min(y * 2, h - 1), y1 = std::min(y * 2 + 1, h - 1);
+		for (int x = 0; x < nw; x++)
+		{
+			const int x0 = std::min(x * 2, w - 1), x1 = std::min(x * 2 + 1, w - 1);
+			const uint8_t *a = src + ((size_t)y0 * w + x0) * 4, *b = src + ((size_t)y0 * w + x1) * 4;
+			const uint8_t *c = src + ((size_t)y1 * w + x0) * 4, *d = src + ((size_t)y1 * w + x1) * 4;
+			uint8_t *o = out.data() + ((size_t)y * nw + x) * 4;
+			for (int i = 0; i < 4; i++)
+				o[i] = (uint8_t)((a[i] + b[i] + c[i] + d[i] + 2) >> 2);
+		}
+	}
+}
 
 //===========================================================================
 //
@@ -230,9 +263,13 @@ unsigned int FHardwareTexture::CreateTexture(unsigned char * buffer, int w, int 
 		}
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, etc2Levels - 1);
 		swapRB = false;		// (RGBA order: no swizzle)
+		SetTextureBytes(etc2.size());
 	}
 	else
+	{
 		glTexImage2D(GL_TEXTURE_2D, 0, texformat, rw, rh, 0, sourcetype, GL_UNSIGNED_BYTE, swapped ? swapped : buffer);
+		SetTextureBytes((size_t)rw * rh * (glTextureBytes == 1 ? 1 : 4));
+	}
 	if (swapped) free(swapped);
 
 	if (gles.esVersion > 0 && gles.textureSwizzle)
@@ -277,6 +314,7 @@ unsigned int FHardwareTexture::CreateTexture(unsigned char * buffer, int w, int 
 	{
 		glGenerateMipmap(GL_TEXTURE_2D);
 		mipmapped = true;
+		SetTextureBytes(texMemory + texMemory / 3);
 	}
 
 	if (texunit > 0) glActiveTexture(GL_TEXTURE0);
@@ -353,6 +391,7 @@ unsigned int FHardwareTexture::CreateCompressedTexture(unsigned char* buffer, in
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
 	mipmapped = true;	// (never glGenerateMipmap on a compressed texture)
 	glTextureBytes = 4;
+	SetTextureBytes(size);
 
 	if (texunit > 0) glActiveTexture(GL_TEXTURE0);
 	else if (texunit == -1) glBindTexture(GL_TEXTURE_2D, textureBinding);
@@ -385,6 +424,7 @@ uint8_t* FHardwareTexture::MapBuffer()
 FHardwareTexture::~FHardwareTexture()
 {
 	if (glTexID != 0) glDeleteTextures(1, &glTexID);
+	SetTextureBytes(0);
 
 	if (texBuffer)
 		delete[] texBuffer;
@@ -409,6 +449,7 @@ unsigned int FHardwareTexture::Bind(int texunit, bool needmipmap)
 		{
 			glGenerateMipmap(GL_TEXTURE_2D);
 			mipmapped = true;
+			SetTextureBytes(texMemory + texMemory / 3);
 		}
 		if (texunit != 0) glActiveTexture(GL_TEXTURE0);
 		return glTexID;
@@ -465,12 +506,12 @@ void FHardwareTexture::BindToFrameBuffer(int width, int height)
 //
 //===========================================================================
 
-bool FHardwareTexture::CreateCompressed(FImageSource *src, int texunit)
+bool FHardwareTexture::CreateCompressed(FImageSource *src, int texunit, bool reduceQuality, bool world)
 {
 	const int bcFormat = src->getGLFormat();
 	const int kind = BCT_Kind(bcFormat);
 	const int w = src->GetWidth(), h = src->GetHeight();
-	if (kind == 0 || w <= 0 || h <= 0 || w > gles.max_texturesize || h > gles.max_texturesize || gl_texture_etc2_transcode == 2)
+	if (kind == 0 || w <= 0 || h <= 0 || gl_texture_etc2_transcode == 2)
 		return false;
 
 	bool native = gl_texture_etc2_transcode == 0 &&
@@ -493,20 +534,44 @@ bool FHardwareTexture::CreateCompressed(FImageSource *src, int texunit)
 	}
 
 	const size_t blockBytes = kind == 1 ? 8 : 16;
+	auto levelBytes = [blockBytes](int lw, int lh) { return (size_t)std::max(1, (lw + 3) / 4) * std::max(1, (lh + 3) / 4) * blockBytes; };
+
+	// The levels left out (gl_texture_quality for the sprites and decals, gl_texture_maxsize for the world
+	// textures): the texture starts at a smaller level of the chain, as the mip levels are already there. Only the
+	// rest is transcoded and uploaded (a quarter of the memory per level).
+	const int skip = hw_TextureSkipLevels(w, h, std::max(mips, 1), reduceQuality, world);
+	size_t offset = 0;
+	int bw = w, bh = h, skipped = 0;
+	while (skipped < skip && offset + levelBytes(bw, bh) < totalSize)
+	{
+		offset += levelBytes(bw, bh);
+		bw = std::max(1, bw >> 1);
+		bh = std::max(1, bh >> 1);
+		skipped++;
+	}
+	uint8_t *base = data + offset;
+	const size_t baseSize = totalSize - offset;
+	const int baseMips = std::max(mips, 1) - skipped;
+	if (bw > gles.max_texturesize || bh > gles.max_texturesize)
+	{
+		free(data);
+		return false;
+	}
+
 	if (!gles.texMaxLevel)
 	{
 		// GLES 2.0 path: no GL_TEXTURE_MAX_LEVEL - the levels must go down to 1x1 (or be decoded and mipmapped)
-		int fullLevels = 1, needed = 0, lw = w, lh = h;
+		int fullLevels = 1, lw = bw, lh = bh;
 		while (lw > 1 || lh > 1) { lw = std::max(1, lw >> 1); lh = std::max(1, lh >> 1); fullLevels++; }
 		size_t chain = 0;
-		lw = w, lh = h;
-		for (int level = 0; level < fullLevels; level++, needed++)
+		lw = bw, lh = bh;
+		for (int level = 0; level < fullLevels; level++)
 		{
-			chain += (size_t)std::max(1, (lw + 3) / 4) * std::max(1, (lh + 3) / 4) * blockBytes;
+			chain += levelBytes(lw, lh);
 			lw = std::max(1, lw >> 1); lh = std::max(1, lh >> 1);
 		}
-		const bool pow2 = (w & (w - 1)) == 0 && (h & (h - 1)) == 0;
-		if (mips < fullLevels || totalSize < chain || (!pow2 && !gles.npotAvailable))
+		const bool pow2 = (bw & (bw - 1)) == 0 && (bh & (bh - 1)) == 0;
+		if (baseMips < fullLevels || baseSize < chain || (!pow2 && !gles.npotAvailable))
 		{
 			free(data);
 			return false;
@@ -521,14 +586,14 @@ bool FHardwareTexture::CreateCompressed(FImageSource *src, int texunit)
 		bool ok = false;
 		if (cached)
 		{
-			hash = ETC2Cache::Hash(data, totalSize, w, h, bcFormat, mips);
-			ok = ETC2Cache::Get(hash, data, totalSize);
+			hash = ETC2Cache::Hash(base, baseSize, bw, bh, bcFormat, baseMips);
+			ok = ETC2Cache::Get(hash, base, baseSize);
 		}
 		if (!ok)
 		{
-			ok = BCT_TranscodeToETC2(data, totalSize, w, h, mips, bcFormat) > 0;
+			ok = BCT_TranscodeToETC2(base, baseSize, bw, bh, baseMips, bcFormat) > 0;
 			if (ok && cached)
-				ETC2Cache::Put(hash, data, totalSize);
+				ETC2Cache::Put(hash, base, baseSize);
 		}
 		if (!ok)
 		{
@@ -545,13 +610,13 @@ bool FHardwareTexture::CreateCompressed(FImageSource *src, int texunit)
 	glBindTexture(GL_TEXTURE_2D, glTexID);
 
 	size_t pos = 0;
-	int levels = 0, lw = w, lh = h;
-	for (int level = 0; level < std::max(mips, 1); level++)
+	int levels = 0, lw = bw, lh = bh;
+	for (int level = 0; level < baseMips; level++)
 	{
-		const size_t size = (size_t)std::max(1, (lw + 3) / 4) * std::max(1, (lh + 3) / 4) * blockBytes;
-		if (totalSize - pos < size)
+		const size_t size = levelBytes(lw, lh);
+		if (baseSize - pos < size)
 			break;
-		glCompressedTexImage2D(GL_TEXTURE_2D, level, uploadFormat, lw, lh, 0, (GLsizei)size, data + pos);
+		glCompressedTexImage2D(GL_TEXTURE_2D, level, uploadFormat, lw, lh, 0, (GLsizei)size, base + pos);
 		pos += size;
 		levels++;
 		lw = std::max(1, lw >> 1);
@@ -562,6 +627,7 @@ bool FHardwareTexture::CreateCompressed(FImageSource *src, int texunit)
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, std::max(levels - 1, 0));
 	mipmapped = true;
 	glTextureBytes = 4;
+	SetTextureBytes(pos);
 
 	if (texunit > 0) glActiveTexture(GL_TEXTURE0);
 	free(data);
@@ -588,7 +654,7 @@ bool FHardwareTexture::BindOrCreate(FTexture *tex, int texunit, int clampmode, i
 		FTextureBuffer texbuffer;
 		FImageSource *src = tex->GetImage();
 
-		if (src && src->IsGPUOnly() && !(flags & CTF_Indexed) && !tex->isHardwareCanvas() && CreateCompressed(src, texunit))
+		if (src && src->IsGPUOnly() && !(flags & CTF_Indexed) && !tex->isHardwareCanvas() && CreateCompressed(src, texunit, (flags & CTF_ReduceQuality) != 0, needmipmap))
 		{
 			if (forcenofilter && clampmode <= CLAMP_XY) clampmode += CLAMP_NOFILTER - CLAMP_NONE;
 			GLRenderer->mSamplerManager->Bind(texunit, clampmode, 255);
@@ -606,7 +672,22 @@ bool FHardwareTexture::BindOrCreate(FTexture *tex, int texunit, int clampmode, i
 			w = tex->GetWidth();
 			h = tex->GetHeight();
 		}
-		if (!CreateTexture(texbuffer.mBuffer, w, h, texunit, needmipmap, "FHardwareTexture.BindOrCreate"))
+		// A world texture larger than gl_texture_maxsize (32-bit builds: 1024) at half the size until it fits
+		unsigned char *pixels = texbuffer.mBuffer;
+		std::vector<uint8_t> scaled, scaled2;
+		const int maxSize = gl_texture_maxsize;
+		if (pixels != nullptr && needmipmap && glTextureBytes == 4 && maxSize > 0)
+		{
+			while (w > maxSize || h > maxSize)
+			{
+				HalveBGRA(pixels, w, h, scaled2);
+				scaled.swap(scaled2);
+				pixels = scaled.data();
+				w = std::max(1, w >> 1);
+				h = std::max(1, h >> 1);
+			}
+		}
+		if (!CreateTexture(pixels, w, h, texunit, needmipmap, "FHardwareTexture.BindOrCreate"))
 		{
 			// could not create texture
 			return false;

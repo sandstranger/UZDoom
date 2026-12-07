@@ -33,6 +33,64 @@
  */
 bool FOBJModel::Load(const char* fn, int lumpnum, const char* buffer, int length)
 {
+	if (!Parse(fn, lumpnum, buffer, length, false))
+		return false;
+	// Only the surfaces are needed until the vertex buffer is built (skins, precaching): the geometry of all
+	// the models (Selaco: ~600 OBJ files) is not kept in memory for the whole game.
+	objLump = lumpnum;
+	FreeGeometry();
+	return true;
+}
+
+/**
+ * Free the parsed geometry (the surfaces stay)
+ */
+void FOBJModel::FreeGeometry()
+{
+	verts.Reset();
+	norms.Reset();
+	uvs.Reset();
+	faces.Reset();
+	geometryLoaded = false;
+}
+
+/**
+ * Parse the file again for the geometry (the vertex buffer is built). The surfaces keep their skins.
+ *
+ * @return Whether the same surfaces came out of it
+ */
+bool FOBJModel::ReloadGeometry()
+{
+	if (objLump < 0)
+		return false;
+	TArray<OBJSurface> kept = std::move(surfaces);
+	surfaces.Clear();
+	auto data = fileSystem.ReadFile(objLump);
+	bool ok = Parse("", objLump, data.string(), (int)data.size(), true) && surfaces.Size() == kept.Size();
+	if (ok)
+	{
+		for (unsigned i = 0; i < surfaces.Size(); i++)
+			surfaces[i].skin = kept[i].skin;
+	}
+	else
+	{
+		// (cannot happen: the same file parsed before) no geometry: the surfaces draw nothing
+		FreeGeometry();
+		surfaces = std::move(kept);
+		for (auto &surf : surfaces)
+			surf.numFaces = 0;
+	}
+	geometryLoaded = ok;
+	return ok;
+}
+
+/**
+ * Parse an OBJ file
+ *
+ * @param geometryOnly Read again for the vertex buffer: the materials are not looked up (and not reported again)
+ */
+bool FOBJModel::Parse(const char* fn, int lumpnum, const char* buffer, int length, bool geometryOnly)
+{
 	auto objName = fileSystem.GetFileFullPath(lumpnum);
 	FString objBuf(buffer, length);
 
@@ -124,16 +182,19 @@ bool FOBJModel::Load(const char* fn, int lumpnum, const char* buffer, int length
 			// Get material name and try to load it
 			sc.MustGetString();
 
-			curMtl = LoadSkin("", sc.String);
-			if (!curMtl.isValid())
+			if (!geometryOnly)
 			{
-				// Relative to model file path?
-				curMtl = LoadSkin(fn, sc.String);
-			}
+				curMtl = LoadSkin("", sc.String);
+				if (!curMtl.isValid())
+				{
+					// Relative to model file path?
+					curMtl = LoadSkin(fn, sc.String);
+				}
 
-			if (!curMtl.isValid())
-			{
-				sc.ScriptMessage("Material %s (#%u) not found.", sc.String, surfaces.Size());
+				if (!curMtl.isValid())
+				{
+					sc.ScriptMessage("Material %s (#%u) not found.", sc.String, surfaces.Size());
+				}
 			}
 
 			// Build surface...
@@ -359,6 +420,10 @@ void FOBJModel::BuildVertexBuffer(FModelRenderer *renderer)
 	{
 		return;
 	}
+	if (!geometryLoaded)
+	{
+		ReloadGeometry();	// (freed again below, once the vertex buffer has it)
+	}
 
 	unsigned int vbufsize = 0;
 
@@ -420,18 +485,19 @@ void FOBJModel::BuildVertexBuffer(FModelRenderer *renderer)
 			}
 		}
 		delete[] surfaces[i].tris;
+		surfaces[i].tris = nullptr;
 	}
 
 	// Destroy vertFaces
-	if (hasMissingNormals && hasSmoothGroups)
+	if (vertFaces != nullptr)
 	{
-		for (size_t i = 0; i < verts.Size(); i++)
-		{
-			vertFaces[i].Clear();
-		}
 		delete[] vertFaces;
+		vertFaces = nullptr;
 	}
 	vbuf->UnlockVertexBuffer();
+
+	// The vertex buffer has it: read again if the buffer is destroyed and needed again (another level)
+	FreeGeometry();
 }
 
 /**

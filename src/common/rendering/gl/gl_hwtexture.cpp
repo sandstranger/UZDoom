@@ -417,7 +417,7 @@ unsigned int FHardwareTexture::BackgroundCreateCompressedTexture(GLsync* fence, 
 
 	uint32_t mipWidth = w, mipHeight = h;
 	size_t mipSize = dataSize, dataPos = 0;
-	const int startMip = allowQualityReduction ? min((int)gl_texture_quality, (int)numMips - 1) : 0;
+	const int startMip = hw_TextureSkipLevels(w, h, numMips, allowQualityReduction, mipmap);
 	int mipCnt = 0, maxMips = mipmap ? numMips - startMip : 1;
 
 	for (uint32_t x = 0; x < numMips && mipCnt < maxMips; x++) {
@@ -512,7 +512,7 @@ unsigned int FHardwareTexture::CreateCompressedTexture(unsigned char* buffer, ui
 
 	uint32_t mipWidth = w, mipHeight = h;
 	size_t mipSize = dataSize, dataPos = 0;
-	const int startMip = allowQualityReduction ? min((int)gl_texture_quality, (int)numMips - 1) : 0;
+	const int startMip = hw_TextureSkipLevels(w, h, numMips, allowQualityReduction, mipmap);
 	int mipCnt = 0, maxMips = mipmap ? numMips - startMip : 1;
 
 		for (uint32_t x = 0; x < numMips && mipCnt < maxMips; x++) {
