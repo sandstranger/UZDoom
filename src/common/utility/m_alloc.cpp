@@ -27,7 +27,7 @@
 #elif defined(__APPLE__)
 #include <stdlib.h>
 #include <malloc/malloc.h>
-#elif defined(__OpenBSD__) || defined(__DragonFly__) || defined(__ANDROID__)
+#elif defined(__OpenBSD__) || defined(__DragonFly__)
 #include <stdlib.h>
 #else
 #include <malloc.h>
@@ -45,6 +45,33 @@ size_t _msize(void* block)
 #include "engineerrors.h"
 #include "dobjgc.h"
 
+#if defined(__ANDROID__) && !defined(__LP64__)
+#include <malloc.h>
+#include <stdint.h>
+#include <string.h>
+// 32-bit bionic malloc only guarantees 8 bytes, but alignas(16) types (VSMatrix) live in M_Malloc'd TArray
+// storage and the compiler stores them with 16-byte aligned NEON instructions, which fault on less.
+static inline void *AlignedMalloc(size_t size)
+{
+	return memalign(16, size);
+}
+
+static inline void *AlignedRealloc(void *memblock, size_t size)
+{
+	void *block = realloc(memblock, size);
+	if (block != nullptr && ((uintptr_t)block & 15) != 0)
+	{
+		void *aligned = memalign(16, size);
+		if (aligned != nullptr) memcpy(aligned, block, size);
+		free(block);
+		block = aligned;
+	}
+	return block;
+}
+#define malloc(s)		AlignedMalloc(s)
+#define realloc(p,s)	AlignedRealloc(p,s)
+#endif
+
 #ifndef _MSC_VER
 #define _NORMAL_BLOCK			0
 #define _malloc_dbg(s,b,f,l)	malloc(s)
@@ -52,7 +79,7 @@ size_t _msize(void* block)
 #endif
 
 #ifndef _DEBUG
-#if !defined(__solaris__) && !defined(__sun__) && !defined(_sun) && !defined(__OpenBSD__) && !defined(__DragonFly__) && !defined(__ANDROID__)
+#if !defined(__solaris__) && !defined(__sun__) && !defined(_sun) && !defined(__OpenBSD__) && !defined(__DragonFly__)
 void *M_Malloc(size_t size)
 {
 	void *block = malloc(size);
@@ -125,7 +152,7 @@ void* M_Calloc(size_t v1, size_t v2)
 #include <crtdbg.h>
 #endif
 
-#if !defined(__solaris__) && !defined(__sun__) && !defined(_sun) && !defined(__OpenBSD__) && !defined(__DragonFly__) && !defined(__ANDROID__)
+#if !defined(__solaris__) && !defined(__sun__) && !defined(_sun) && !defined(__OpenBSD__) && !defined(__DragonFly__)
 void *M_Malloc_Dbg(size_t size, const char *file, int lineno)
 {
 	void *block = _malloc_dbg(size, _NORMAL_BLOCK, file, lineno);
@@ -193,7 +220,7 @@ void M_Free (void *block)
 	if (block != nullptr)
 	{
 		GC::ReportDealloc(_msize(block));
-#if !defined(__solaris__) && !defined(__sun__) && !defined(_sun) && !defined(__OpenBSD__) && !defined(__DragonFly__) && !defined(__ANDROID__)
+#if !defined(__solaris__) && !defined(__sun__) && !defined(_sun) && !defined(__OpenBSD__) && !defined(__DragonFly__)
 		free(block);
 #else
 		free(((size_t*) block)-1);
