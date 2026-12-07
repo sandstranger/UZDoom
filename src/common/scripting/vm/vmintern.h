@@ -517,7 +517,7 @@ public:
 	TArray<std::pair<std::pair<const VMOP *, const VMOP *>, TArray<VMLocalVariable>>> LocalVariableBlocks; // map of local variable blocks to their [start, end) instruction
 	bool blockJit = false; // function triggers Jit bugs, block compilation until bugs are fixed
 #ifdef HAVE_VM_JIT_ARM32
-	void *JitArm32Code = nullptr;	// the compiled code (jit_arm32): int(VMFrame *, VMReturn *, int numret)
+	void *JitArm32Code = nullptr;	// the compiled code (jit_arm32): int(VMValue *params, VMReturn *ret, int numret)
 #endif
 
 	void InitExtra(void *addr);

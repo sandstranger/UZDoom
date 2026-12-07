@@ -15,10 +15,11 @@
 **
 ** How it works:
 **
-** A compiled function runs on an ordinary VM frame (VMFrameStack::AllocFrame), set up and popped by a C++
-** trampoline (JitArm32Entry), exactly as the interpreter's Exec does: the VM registers stay in the frame, at offsets
-** from the frame that are constants of the function, so JIT code and the interpreter share their conventions
-** (PARAM / CALL / RESULT, the frame's string registers and extra space).
+** A compiled function runs on an ordinary VM frame: the VM registers stay in the frame, at offsets from the frame
+** that are constants of the function, so JIT code and the interpreter share their conventions (PARAM / CALL /
+** RESULT, the frame's string registers and extra space). A function without strings, special inits and extra space
+** keeps its frame on the native stack, set up by its own prologue, as the x86-64 and arm64 JITs do; the others get
+** one from the interpreter's frame stack (AllocFrame + VMFillParams), popped on every way out.
 **
 ** The frequent instructions are compiled: constants and moves, the loads and stores (with their null checks),
 ** integer, float and vector arithmetic, comparisons and jumps, PARAM, VTBL, CALL / CALL_K and RET. Every other
@@ -31,16 +32,17 @@
 ** Calls: a native function with a direct entry (DirectNativeCall) is called straight from JIT code, its arguments
 ** laid out by the AAPCS rules armeabi-v7a uses (softfp: a double in an even pair of core registers or in an 8 byte
 ** aligned stack slot) in a block of the JIT frame's locals, which one of a few C++ wrappers passes on; the first
-** result comes back in registers, the others through pointers after the arguments, like the arm64 JIT does it. Every
-** other call (script functions, natives without a direct entry, argument lists the layout does not take) goes
-** through VMFunction::JitCall (JitArm32CallVM), which needs no interpreter in between when the callee is compiled
-** too.
+** result comes back in registers, the others through pointers after the arguments, like the arm64 JIT does it. A
+** script function that is compiled is called directly (VMScriptFunction::JitArm32Code, int code(VMValue *params,
+** VMReturn *ret, int numret)), with the VMReturns of its RESULTs in the caller's locals. Every other call (natives
+** without a direct entry, argument lists the layout does not take, functions not compiled yet or left to the
+** interpreter) goes through VMFunction::JitCall (JitArm32CallVM).
 **
 ** As in the arm64 JIT, C++ exceptions never unwind through JIT frames (an unwinder cannot step over JIT code:
 ** ARM EHABI has no way to register it): everything JIT code calls catches them, keeps them aside and returns -1,
 ** JIT code then returns -1 as well. VMFunction::JitCall of a compiled function is JitArm32Entry; its ScriptCall is
-** JitScriptCall, which rethrows for C++ callers. On its way out JitArm32Entry adds the function and line of the
-** failed instruction (f->PC) to a VM abort's stack trace, like the interpreter's handler does.
+** JitScriptCall, which rethrows for C++ callers. On its error exit a compiled function adds its name and the line of
+** the failed instruction (f->PC) to a VM abort's stack trace, like the interpreter's handler does.
 */
 
 #include <algorithm>
@@ -267,34 +269,54 @@ static int JitArm32CallNativeStack(JitArm32NativeArgs *a)
 }
 
 /////////////////////////////////////////////////////////////////////////////
-// The entry of a compiled function: its VM frame, as VMExec_*::Exec sets it up
+// The entry of a compiled function
+//
+// Compiled code is int code(VMValue *params, VMReturn *ret, int numret) (sljit takes at most 4 arguments, JitCall has
+// 5: the function is a constant of its code, numparams is always its NumArgs, as VMFillParams asserts). JIT code
+// calls it directly (VMScriptFunction::JitArm32Code); C++ and the interpreter through JitCall = JitArm32Entry.
+//
+// A function without string registers, special inits and extra space keeps its VM frame on the native stack, in its
+// own locals, as the x86-64 and arm64 JITs do: its prologue writes the frame's header (what JitArm32Step and the
+// stack trace need), its arguments and zeroes for the other registers. Every other function gets an interpreter frame
+// (JitArm32AllocFrame: AllocFrame + VMFillParams) and pops it on every way out.
 
-typedef int (*JitArm32Code)(VMFrame *f, VMReturn *ret, int numret);
+typedef int (*JitArm32Code)(VMValue *params, VMReturn *ret, int numret);
 
 static int JitArm32Entry(VMFunction *func, VMValue *params, int numparams, VMReturn *ret, int numret)
 {
-	auto sfunc = static_cast<VMScriptFunction *>(func);
+	return reinterpret_cast<JitArm32Code>(static_cast<VMScriptFunction *>(func)->JitArm32Code)(params, ret, numret);
+}
+
+static VMFrame *JitArm32AllocFrame(VMScriptFunction *sfunc, VMValue *params)
+{
 	VMFrameStack *stack = &GlobalVMStack;
 	VMFrame *f = nullptr;
 	try
 	{
 		VMCalls[0]++;
 		f = stack->AllocFrame(sfunc);
-		VMFillParams(params, f, numparams);
+		VMFillParams(params, f, sfunc->NumArgs);
+		f->PC = nullptr;
+		return f;
 	}
 	catch (...)
 	{
 		if (f != nullptr)
 			stack->PopFrame();
 		JitStashException();
-		return -1;
+		return nullptr;
 	}
-	f->PC = nullptr;
-	const int result = reinterpret_cast<JitArm32Code>(sfunc->JitArm32Code)(f, ret, numret);
-	if (result < 0)
-		AnnotatePendingException(sfunc, f->PC);
-	stack->PopFrame();
-	return result;
+}
+
+static void JitArm32PopFrame()
+{
+	GlobalVMStack.PopFrame();
+}
+
+// On the error exit: the function and line of the failed instruction (f->PC) for a VM abort's stack trace
+static void JitArm32Failed(VMFrame *f)
+{
+	AnnotatePendingException(static_cast<VMScriptFunction *>(f->Func), f->PC);
 }
 
 /////////////////////////////////////////////////////////////////////////////
@@ -452,7 +474,26 @@ private:
 
 	// The PARAM / PARAMI instructions since the last call: the types of a direct native call's arguments
 	std::vector<const VMOP *> paramOps;
-	enum { LocalTemp = 0, LocalNative = 16, LocalSize = LocalNative + (int)sizeof(JitArm32NativeArgs) };
+	// Locals: 16 bytes of scratch (float conversions, the result while a full frame is popped), the argument block of
+	// direct native calls, the VMReturns of script calls, then (a simple frame) the VM frame, 16 byte aligned
+	enum { LocalTemp = 0, LocalNative = 16, LocalReturns = LocalNative + (int)sizeof(JitArm32NativeArgs),
+		LocalFrame = LocalReturns + MAX_RETURNS * (int)sizeof(VMReturn), MaxSimpleFrame = 8192 };
+	bool simpleFrame = false;	// the VM frame is in the locals (else the interpreter's frame stack)
+
+	void EmitPrologue();
+	void EmitReturn(sljit_s32 src, sljit_sw srcw);
+	void EmitScriptCall(int i, VMScriptFunction *target);
+	// A register's offset from the frame (what FillReturns points a VMReturn at)
+	sljit_sw RegAddress(int type, int regnum) const
+	{
+		switch (type & REGT_TYPE)
+		{
+		case REGT_INT:		return offD + 4 * regnum;
+		case REGT_FLOAT:	return offF + 8 * regnum;
+		case REGT_STRING:	return offS + (int)sizeof(FString) * regnum;
+		default:			return offA + 4 * regnum;
+		}
+	}
 
 	struct NativeArg { int kind; int word; int slot; };	// kind 0: 32 bits, 1: double; word: in JitArm32NativeArgs::w; slot: the parameter slot
 	bool LayOutNativeCall(int i, VMNativeFunction *target, std::vector<NativeArg> &args, std::vector<int> &retWords, int &stackWords);
@@ -756,7 +797,7 @@ void JitArm32Compiler::EmitReturnCount(int retnum)
 	struct sljit_jump *fits = sljit_emit_cmp(cc, SLJIT_SIG_LESS_EQUAL, REG(SLJIT_R0), REG(SLJIT_S2));
 	sljit_emit_op1(cc, SLJIT_MOV, REG(SLJIT_R0), REG(SLJIT_S2));
 	sljit_set_label(fits, sljit_emit_label(cc));
-	sljit_emit_return(cc, SLJIT_MOV, REG(SLJIT_R0));
+	EmitReturn(REG(SLJIT_R0));
 }
 
 void JitArm32Compiler::EmitRet(int i)
@@ -764,7 +805,7 @@ void JitArm32Compiler::EmitRet(int i)
 	const VMOP *pc = &code[i];
 	if (pc->op == OP_RET && B == REGT_NIL)
 	{
-		sljit_emit_return(cc, SLJIT_MOV, IMM(0));
+		EmitReturn(IMM(0));
 		return;
 	}
 	const int retnum = A & ~RET_FINAL;
@@ -787,6 +828,182 @@ void JitArm32Compiler::EmitRet(int i)
 	sljit_set_label(skip, sljit_emit_label(cc));
 	if (A & RET_FINAL)
 		EmitReturnCount(retnum);
+}
+
+// The VM frame (see JitArm32Entry). S0 is params on entry, the frame after this.
+void JitArm32Compiler::EmitPrologue()
+{
+	if (!simpleFrame)
+	{
+		sljit_emit_op1(cc, SLJIT_MOV, REG(SLJIT_R0), IMM(sfunc));
+		sljit_emit_op1(cc, SLJIT_MOV, REG(SLJIT_R1), REG(SLJIT_S0));
+		sljit_emit_icall(cc, SLJIT_CALL, SLJIT_ARGS2(P, P, P), IMM(SLJIT_FUNC_ADDR(JitArm32AllocFrame)));
+		struct sljit_jump *allocated = sljit_emit_cmp(cc, SLJIT_NOT_EQUAL, REG(SLJIT_R0), IMM(0));
+		sljit_emit_return(cc, SLJIT_MOV, IMM(-1));	// (no frame to pop)
+		sljit_set_label(allocated, sljit_emit_label(cc));
+		sljit_emit_op1(cc, SLJIT_MOV, REG(SLJIT_S0), REG(SLJIT_R0));
+		return;
+	}
+
+	// VMCalls[0]++ (as Exec does)
+	sljit_emit_op1(cc, SLJIT_MOV, REG(SLJIT_R0), SLJIT_MEM0(), (sljit_sw)&VMCalls[0]);
+	sljit_emit_op2(cc, SLJIT_ADD, REG(SLJIT_R0), REG(SLJIT_R0), IMM(1));
+	sljit_emit_op1(cc, SLJIT_MOV, SLJIT_MEM0(), (sljit_sw)&VMCalls[0], REG(SLJIT_R0));
+
+	// The frame: 16 byte aligned (VMFrame::GetParam) in the locals; R3 = params
+	sljit_emit_op1(cc, SLJIT_MOV, REG(SLJIT_R3), REG(SLJIT_S0));
+	sljit_get_local_base(cc, REG(SLJIT_R0), LocalFrame + 15);
+	sljit_emit_op2(cc, SLJIT_AND, REG(SLJIT_S0), REG(SLJIT_R0), IMM(~15));
+
+	// Its header: what VMRegisters, JitArm32Step and the stack trace read
+	sljit_emit_op1(cc, SLJIT_MOV, REG(SLJIT_R0), IMM(0));
+	sljit_emit_op1(cc, SLJIT_MOV, MEMB(SLJIT_S0, myoffsetof(VMFrame, ParentFrame)), REG(SLJIT_R0));
+	sljit_emit_op1(cc, SLJIT_MOV, MEMB(SLJIT_S0, myoffsetof(VMFrame, PC)), REG(SLJIT_R0));
+	sljit_emit_op1(cc, SLJIT_MOV_U16, MEMB(SLJIT_S0, myoffsetof(VMFrame, NumParam)), REG(SLJIT_R0));
+	sljit_emit_op1(cc, SLJIT_MOV, MEMB(SLJIT_S0, myoffsetof(VMFrame, Func)), IMM(sfunc));
+	sljit_emit_op1(cc, SLJIT_MOV_U8, MEMB(SLJIT_S0, myoffsetof(VMFrame, NumRegD)), IMM(sfunc->NumRegD));
+	sljit_emit_op1(cc, SLJIT_MOV_U8, MEMB(SLJIT_S0, myoffsetof(VMFrame, NumRegF)), IMM(sfunc->NumRegF));
+	sljit_emit_op1(cc, SLJIT_MOV_U8, MEMB(SLJIT_S0, myoffsetof(VMFrame, NumRegS)), IMM(sfunc->NumRegS));
+	sljit_emit_op1(cc, SLJIT_MOV_U8, MEMB(SLJIT_S0, myoffsetof(VMFrame, NumRegA)), IMM(sfunc->NumRegA));
+	sljit_emit_op1(cc, SLJIT_MOV_U16, MEMB(SLJIT_S0, myoffsetof(VMFrame, MaxParam)), IMM(sfunc->MaxParam));
+
+	// The arguments, as VMFillParams puts them into the registers
+	int regd = 0, regf = 0, rega = 0;
+	for (int k = 0; k < sfunc->NumArgs; k++)
+	{
+		const sljit_sw from = k * (int)sizeof(VMValue);
+		const int type = sfunc->RegTypes[k];
+		if (type == REGT_INT)
+		{
+			sljit_emit_op1(cc, SLJIT_MOV, REG(SLJIT_R0), MEMB(SLJIT_R3, from));
+			sljit_emit_op1(cc, SLJIT_MOV, REGD(regd), REG(SLJIT_R0));
+			regd++;
+		}
+		else if (type < REGT_STRING)
+		{
+			sljit_emit_fop1(cc, SLJIT_MOV_F64, REG(SLJIT_FR0), MEMB(SLJIT_R3, from));
+			sljit_emit_fop1(cc, SLJIT_MOV_F64, REGF(regf), REG(SLJIT_FR0));
+			regf++;
+		}
+		else
+		{
+			sljit_emit_op1(cc, SLJIT_MOV, REG(SLJIT_R0), MEMB(SLJIT_R3, from));
+			sljit_emit_op1(cc, SLJIT_MOV, REGA(rega), REG(SLJIT_R0));
+			rega++;
+		}
+	}
+	if (regd > sfunc->NumRegD || regf > sfunc->NumRegF || rega > sfunc->NumRegA)
+	{
+		Fail("more arguments than registers", -1);
+		return;
+	}
+
+	// Zeroes in the other registers (AllocFrame clears the frame): F, A, D follow each other (no S registers)
+	struct Range { int from, to; };
+	Range ranges[3] = { { offF + 8 * regf, offS }, { offA + 4 * rega, offD }, { offD + 4 * regd, offD + 4 * sfunc->NumRegD } };
+	std::vector<Range> merged;
+	for (auto &r : ranges)
+	{
+		if (r.from >= r.to) continue;
+		if (!merged.empty() && merged.back().to == r.from) merged.back().to = r.to;
+		else merged.push_back(r);
+	}
+	sljit_emit_op1(cc, SLJIT_MOV, REG(SLJIT_R0), IMM(0));
+	for (auto &r : merged)
+	{
+		const int words = (r.to - r.from) / 4;
+		if (words <= 16)
+		{
+			for (int w = 0; w < words; w++)
+				sljit_emit_op1(cc, SLJIT_MOV, MEMB(SLJIT_S0, r.from + 4 * w), REG(SLJIT_R0));
+			continue;
+		}
+		sljit_emit_op2(cc, SLJIT_ADD, REG(SLJIT_R1), REG(SLJIT_S0), IMM(r.from));
+		sljit_emit_op2(cc, SLJIT_ADD, REG(SLJIT_R2), REG(SLJIT_S0), IMM(r.to));
+		struct sljit_label *loop = sljit_emit_label(cc);
+		sljit_emit_op1(cc, SLJIT_MOV, MEMB(SLJIT_R1, 0), REG(SLJIT_R0));
+		sljit_emit_op2(cc, SLJIT_ADD, REG(SLJIT_R1), REG(SLJIT_R1), IMM(4));
+		sljit_set_label(sljit_emit_cmp(cc, SLJIT_LESS, REG(SLJIT_R1), REG(SLJIT_R2)), loop);
+	}
+}
+
+// Returns src (an immediate or a register): a full frame is popped first
+void JitArm32Compiler::EmitReturn(sljit_s32 src, sljit_sw srcw)
+{
+	if (simpleFrame)
+	{
+		sljit_emit_return(cc, SLJIT_MOV, src, srcw);
+		return;
+	}
+	if (src != SLJIT_IMM)
+		sljit_emit_op1(cc, SLJIT_MOV, LOCAL(LocalTemp), src, srcw);
+	sljit_emit_icall(cc, SLJIT_CALL, SLJIT_ARGS0V(), IMM(SLJIT_FUNC_ADDR(JitArm32PopFrame)));
+	if (src != SLJIT_IMM)
+		sljit_emit_return(cc, SLJIT_MOV, LOCAL(LocalTemp));
+	else
+		sljit_emit_return(cc, SLJIT_MOV, src, srcw);
+}
+
+// CALL / CALL_K of a script function (target: CALL_K's; null: whatever CALL's register holds): its compiled code
+// directly, with the VMReturns the interpreter's FillReturns would make; through JitCall when it is not compiled
+// (yet: the first call compiles it) or the register holds a native
+void JitArm32Compiler::EmitScriptCall(int i, VMScriptFunction *target)
+{
+	const VMOP *pc = &code[i];
+	const VMOP *retval = pc + 1;
+	bool results = C <= MAX_RETURNS;
+	for (int r = 0; results && r < C; r++)
+		results = i + 1 + r < codeSize && retval[r].op == OP_RESULT && !(retval[r].b & REGT_KONST);
+	if (!results)
+	{
+		EmitVMCall(i);	// (the interpreter's asserts)
+		return;
+	}
+
+	std::vector<struct sljit_jump *> viaJitCall;
+	if (target != nullptr)
+	{
+		sljit_emit_op1(cc, SLJIT_MOV, REG(SLJIT_R3), SLJIT_MEM0(), (sljit_sw)&target->JitArm32Code);
+	}
+	else
+	{
+		sljit_emit_op1(cc, SLJIT_MOV, REG(SLJIT_R2), REGA(A));
+		sljit_emit_op1(cc, SLJIT_MOV, REG(SLJIT_R0), MEMB(SLJIT_R2, myoffsetof(VMFunction, VarFlags)));
+		sljit_emit_op2u(cc, SLJIT_AND | SLJIT_SET_Z, REG(SLJIT_R0), IMM(VARF_Native));
+		viaJitCall.push_back(sljit_emit_jump(cc, SLJIT_NOT_ZERO));
+		sljit_emit_op1(cc, SLJIT_MOV, REG(SLJIT_R3), MEMB(SLJIT_R2, myoffsetof(VMScriptFunction, JitArm32Code)));
+	}
+	viaJitCall.push_back(sljit_emit_cmp(cc, SLJIT_EQUAL, REG(SLJIT_R3), IMM(0)));
+
+	// R0 = the parameters (frame + offParam + (NumParam - B) * 8); NumParam -= B
+	const sljit_sw offNumParam = myoffsetof(VMFrame, NumParam);
+	sljit_emit_op1(cc, SLJIT_MOV_U16, REG(SLJIT_R0), MEMB(SLJIT_S0, offNumParam));
+	sljit_emit_op2(cc, SLJIT_SUB, REG(SLJIT_R0), REG(SLJIT_R0), IMM(B));
+	sljit_emit_op1(cc, SLJIT_MOV_U16, MEMB(SLJIT_S0, offNumParam), REG(SLJIT_R0));
+	sljit_emit_op2(cc, SLJIT_SHL, REG(SLJIT_R0), REG(SLJIT_R0), IMM(3));
+	sljit_emit_op2(cc, SLJIT_ADD, REG(SLJIT_R0), REG(SLJIT_R0), REG(SLJIT_S0));
+	sljit_emit_op2(cc, SLJIT_ADD, REG(SLJIT_R0), REG(SLJIT_R0), IMM(offParam));
+
+	// R1 = the VMReturns of the RESULTs
+	for (int r = 0; r < C; r++)
+	{
+		const sljit_sw at = LocalReturns + r * (int)sizeof(VMReturn);
+		sljit_emit_op2(cc, SLJIT_ADD, REG(SLJIT_R1), REG(SLJIT_S0), IMM(RegAddress(retval[r].b, retval[r].c)));
+		sljit_emit_op1(cc, SLJIT_MOV, LOCAL(at + myoffsetof(VMReturn, Location)), REG(SLJIT_R1));
+		sljit_emit_op1(cc, SLJIT_MOV_U8, LOCAL(at + myoffsetof(VMReturn, RegType)), IMM(retval[r].b));
+	}
+	sljit_get_local_base(cc, REG(SLJIT_R1), LocalReturns);
+	sljit_emit_op1(cc, SLJIT_MOV, REG(SLJIT_R2), IMM(C));
+	sljit_emit_icall(cc, SLJIT_CALL, SLJIT_ARGS3(W, P, P, W), REG(SLJIT_R3));
+	auto &failed = NewSlowPath(i, i + 1, -2);	// (-2: only the error exit, f->PC set first)
+	Slow(failed, sljit_emit_cmp(cc, SLJIT_SIG_LESS, REG(SLJIT_R0), IMM(0)));
+	struct sljit_jump *done = sljit_emit_jump(cc, SLJIT_JUMP);
+
+	struct sljit_label *jitCall = sljit_emit_label(cc);
+	for (auto jump : viaJitCall)
+		sljit_set_label(jump, jitCall);
+	EmitVMCall(i);
+	sljit_set_label(done, sljit_emit_label(cc));
 }
 
 // VTBL: reg.a[a] = the virtual function C of the class of object B. A null object: X_READ_NIL; a class without
@@ -934,20 +1151,10 @@ void JitArm32Compiler::EmitNativeCall(int i, VMNativeFunction *target)
 
 	// The results after the first: pointers to their registers
 	const VMOP *retval = pc + 1;
-	auto regAddress = [&](int type, int regnum) -> sljit_sw
-	{
-		switch (type & REGT_TYPE)
-		{
-		case REGT_INT:		return offD + 4 * regnum;
-		case REGT_FLOAT:	return offF + 8 * regnum;
-		case REGT_STRING:	return offS + (int)sizeof(FString) * regnum;
-		default:			return offA + 4 * regnum;
-		}
-	};
 	for (int r = 0; r < C; r++)
 	{
 		if (retWords[r] < 0) continue;
-		sljit_emit_op2(cc, SLJIT_ADD, REG(SLJIT_R2), REG(SLJIT_S0), IMM(regAddress(retval[r].b, retval[r].c)));
+		sljit_emit_op2(cc, SLJIT_ADD, REG(SLJIT_R2), REG(SLJIT_S0), IMM(RegAddress(retval[r].b, retval[r].c)));
 		sljit_emit_op1(cc, SLJIT_MOV, LOCAL(wordAt(retWords[r])), REG(SLJIT_R2));
 	}
 
@@ -1140,16 +1347,18 @@ void JitArm32Compiler::EmitInstruction(int i, int &next)
 	case OP_CALL:
 	case OP_CALL_K:
 	{
-		// A native with a direct entry: called with its own signature; else the callee's JitCall (as the
-		// interpreter's CALL, without its dispatch). Then past the RESULTs.
+		// A native with a direct entry: called with its own signature; other natives: their JitCall; script
+		// functions (and whatever a register holds): their compiled code directly. Then past the RESULTs.
 		VMFunction *target = pc->op == OP_CALL_K ? static_cast<VMFunction *>(konsta[A].v) : nullptr;
 		VMNativeFunction *ntarget = target && (target->VarFlags & VARF_Native) ? static_cast<VMNativeFunction *>(target) : nullptr;
 		if (ntarget && ntarget->DirectNativeCall)
 			EmitNativeCall(i, ntarget);
 		else if (pc->op == OP_CALL_K && target == nullptr)
 			EmitStep(i);	// (the interpreter's crash: never generated)
-		else
+		else if (ntarget)
 			EmitVMCall(i);
+		else
+			EmitScriptCall(i, static_cast<VMScriptFunction *>(target));
 		paramOps.clear();
 		next = i + 1 + C;
 		break;
@@ -1447,13 +1656,22 @@ void *JitArm32Compiler::Compile()
 	offD = offA + sfunc->NumRegA * (int)sizeof(void *);
 	offExtra = (offD + sfunc->NumRegD * (int)sizeof(int) + 15) & ~15;
 
+	// A frame on the native stack: nothing to construct or destroy (as in the x86-64 and arm64 JITs) and not too big
+	simpleFrame = sfunc->SpecialInits.Size() == 0 && sfunc->NumRegS == 0 && sfunc->ExtraSpace == 0 &&
+		sfunc->StackSize <= MaxSimpleFrame && (sfunc->NumArgs == 0 || sfunc->RegTypes != nullptr);
+	for (int k = 0; simpleFrame && k < sfunc->NumArgs; k++)
+		if (sfunc->RegTypes[k] == REGT_STRING)
+			simpleFrame = false;
+
 	cc = sljit_create_compiler(nullptr);
 	if (cc == nullptr)
 		return nullptr;
 
-	// int code(VMFrame *f, VMReturn *ret, int numret): f, ret, numret in S0, S1, S2; R0-R4 and FR0-FR4 scratch;
-	// locals: float conversions, the argument block of direct native calls
-	sljit_emit_enter(cc, 0, SLJIT_ARGS3(W, P, P, W), 5 | SLJIT_ENTER_FLOAT(5), 3, LocalSize);
+	// int code(VMValue *params, VMReturn *ret, int numret): params, ret, numret in S0, S1, S2, then the frame in S0;
+	// R0-R4 and FR0-FR4 scratch
+	const int localSize = LocalFrame + (simpleFrame ? ((sfunc->StackSize + 15) & ~15) + 16 : 0);
+	sljit_emit_enter(cc, 0, SLJIT_ARGS3(W, P, P, W), 5 | SLJIT_ENTER_FLOAT(5), 3, localSize);
+	EmitPrologue();
 
 	labels.assign(codeSize + 1, nullptr);
 	for (int i = 0; i < codeSize && !failed; )
@@ -1468,7 +1686,7 @@ void *JitArm32Compiler::Compile()
 	}
 	// (the code ends with a final RET; past it nothing returns a value)
 	labels[codeSize] = sljit_emit_label(cc);
-	sljit_emit_return(cc, SLJIT_MOV, IMM(0));
+	EmitReturn(IMM(0));
 
 	// The instructions' slow paths: the interpreter runs them (and throws), resuming after them if it did not
 	for (auto &path : slowPaths)
@@ -1492,9 +1710,11 @@ void *JitArm32Compiler::Compile()
 		JumpTo(sljit_emit_jump(cc, SLJIT_JUMP), path.resume);
 	}
 
-	// The error exit: an exception is kept aside, the trampoline pops the frame
+	// The error exit: an exception is kept aside; a VM abort gets the line of f->PC, then -1
 	struct sljit_label *errorExit = sljit_emit_label(cc);
-	sljit_emit_return(cc, SLJIT_MOV, IMM(-1));
+	sljit_emit_op1(cc, SLJIT_MOV, REG(SLJIT_R0), REG(SLJIT_S0));
+	sljit_emit_icall(cc, SLJIT_CALL, SLJIT_ARGS1V(P), IMM(SLJIT_FUNC_ADDR(JitArm32Failed)));
+	EmitReturn(IMM(-1));
 	for (auto jump : errorJumps)
 		sljit_set_label(jump, errorExit);
 
