@@ -24,6 +24,7 @@
 
 std::atomic<int64_t> StatTextureBytes{ 0 };
 std::atomic<int64_t> StatSoundBytes{ 0 };
+std::atomic<int64_t> StatJitBytes{ 0 };
 
 // A "Name:   1234 kB" line of /proc/self/status in MB, -1 if missing
 static long StatusMB(const char *status, const char *name)
@@ -56,10 +57,11 @@ const char *I_MemoryStats(char *buf, size_t size)
 		}
 	}
 #endif
-	snprintf(buf, size, "Memory: address space %ld MB (peak %ld MB, of %s), resident %ld MB, textures %lld MB, sounds %lld MB",
+	snprintf(buf, size, "Memory: address space %ld MB (peak %ld MB, of %s), resident %ld MB, textures %lld MB, sounds %lld MB, JIT code %lld MB",
 		vmSize, vmPeak, sizeof(void *) == 4 ? "4096 MB" : "64-bit", vmRSS,
 		(long long)(StatTextureBytes.load(std::memory_order_relaxed) >> 20),
-		(long long)(StatSoundBytes.load(std::memory_order_relaxed) >> 20));
+		(long long)(StatSoundBytes.load(std::memory_order_relaxed) >> 20),
+		(long long)(StatJitBytes.load(std::memory_order_relaxed) >> 20));
 	return buf;
 }
 

@@ -10,6 +10,7 @@
 // (bytes; the GLES renderer's textures, OpenAL's sound buffers)
 extern std::atomic<int64_t> StatTextureBytes;
 extern std::atomic<int64_t> StatSoundBytes;
+extern std::atomic<int64_t> StatJitBytes;		// (the code memory of the ZScript JIT, where it counts it)
 
 // One line into buf, without allocating (safe in the out of memory handler). Returns buf.
 const char *I_MemoryStats(char *buf, size_t size);

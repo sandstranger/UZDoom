@@ -516,6 +516,9 @@ public:
 	TArray<FTypeAndOffset> SpecialInits;	// list of all contents on the extra stack which require construction and destruction
 	TArray<std::pair<std::pair<const VMOP *, const VMOP *>, TArray<VMLocalVariable>>> LocalVariableBlocks; // map of local variable blocks to their [start, end) instruction
 	bool blockJit = false; // function triggers Jit bugs, block compilation until bugs are fixed
+#ifdef HAVE_VM_JIT_ARM32
+	void *JitArm32Code = nullptr;	// the compiled code (jit_arm32): int(VMFrame *, VMReturn *, int numret)
+#endif
 
 	void InitExtra(void *addr);
 	void DestroyExtra(void *addr);

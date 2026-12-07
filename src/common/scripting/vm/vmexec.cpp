@@ -127,6 +127,18 @@ struct VMExec_Unchecked
 {
 #include "vmexec.h"
 };
+#ifdef HAVE_VM_JIT_ARM32
+// One instruction at a time, for the 32-bit ARM JIT (StepScriptFunc, see JitArm32Step below)
+#undef NEXTOP
+#define NEXTOP return 0
+#define VMEXEC_STEP
+struct VMExec_Step
+{
+#include "vmexec.h"
+};
+#undef VMEXEC_STEP
+#undef NEXTOP
+#endif
 #if !WAS_NDEBUG
 #undef NDEBUG
 #endif
@@ -244,5 +256,37 @@ bool AssertObject(void * ob)
 	// No SEH on non-Microsoft compilers. :(
 	return obj->MagicID == DObject::MAGIC_ID;
 #endif
+}
+#endif
+
+#ifdef HAVE_VM_JIT_ARM32
+void JitStashException();	// jit_arm32.cpp
+
+//===========================================================================
+//
+// The 32-bit ARM JIT's calls into the interpreter (jit_arm32.cpp): the instructions it does not compile run here, on
+// its frame, with the interpreter's own code. They never throw - C++ exceptions cannot unwind through JIT code: the
+// exception is kept for the JIT function's caller and -1 returned.
+//
+//===========================================================================
+
+int JitArm32Step(VMFrame *f, const VMOP *pc, VMReturn *ret, int numret)
+{
+	try
+	{
+		VMExec_Step::StepScriptFunc(f, pc, ret, numret);
+		return 0;
+	}
+	catch (...)
+	{
+		JitStashException();
+		return -1;
+	}
+}
+
+void JitArm32SetReturn(VMFrame *f, VMReturn *ret, int regtype, int regnum)
+{
+	const VMRegisters reg(f);
+	VMExec_Step::SetReturn(reg, f, ret, (VM_UBYTE)regtype, regnum);
 }
 #endif

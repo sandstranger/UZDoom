@@ -378,6 +378,10 @@ if( ${HAVE_VM_JIT} )
 	if( HAVE_VM_JIT_A64 )
 		add_definitions( -DHAVE_VM_JIT_A64 -DASMJIT_STATIC -DASMJIT_NO_X86 -DASMJIT_NO_UJIT )
 	endif()
+	if( HAVE_VM_JIT_ARM32 )
+		# (sljit's configuration header, the same for its library and the JIT that includes sljitLir.h)
+		add_definitions( -DHAVE_VM_JIT_ARM32 -DSLJIT_HAVE_CONFIG_PRE=1 )
+	endif()
 	include_directories( SYSTEM "${ASMJIT_INCLUDE_DIR}" )
 	set( PROJECT_LIBRARIES ${PROJECT_LIBRARIES} "${ASMJIT_LIBRARIES}")
 endif()
@@ -624,6 +628,7 @@ file( GLOB HEADER_FILES
 	common/scripting/dap/Protocol/*.h
 	common/scripting/jit/*h
 	common/scripting/jit_a64/*h
+	common/scripting/jit_arm32/*h
 	common/scripting/interface/*.h
 	common/scripting/backend/*.h
 	common/scripting/frontend/*.h
@@ -714,7 +719,11 @@ set( NOT_COMPILED_SOURCE_FILES
 	common/platform/win32/zutil.natvis
 )
 
-if( HAVE_VM_JIT_A64 )
+if( HAVE_VM_JIT_ARM32 )
+set( VM_JIT_SOURCES
+	common/scripting/jit_arm32/jit_arm32.cpp
+)
+elseif( HAVE_VM_JIT_A64 )
 set( VM_JIT_SOURCES
 	common/scripting/jit_a64/jit.cpp
 	common/scripting/jit_a64/jit_runtime.cpp
@@ -1375,8 +1384,8 @@ if( ANDROID )
 	# into the engine at -O3 (the last -O on the command line wins).
 	set_source_files_properties( common/scripting/vm/vmexec.cpp common/scripting/vm/vmframe.cpp
 		scripting/vmthunks.cpp scripting/vmthunks_actors.cpp PROPERTIES COMPILE_OPTIONS "-O3" )
-	if( HAVE_VM_JIT_A64 )
-		# The arm64 JIT compiles scripts at startup (vm_jit_aot) and on their first call, so its own speed shows
+	if( HAVE_VM_JIT_A64 OR HAVE_VM_JIT_ARM32 )
+		# The JIT compiles scripts at startup (vm_jit_aot) and on their first call, so its own speed shows
 		set_source_files_properties( ${VM_JIT_SOURCES} PROPERTIES COMPILE_OPTIONS "-O2" )
 	endif()
 endif()

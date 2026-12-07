@@ -26,7 +26,13 @@
 #error vmexec.h must not be #included outside vmexec.cpp. Use vm.h instead.
 #endif
 
+#ifdef VMEXEC_STEP
+// The 32-bit ARM JIT (jit_arm32) runs the instructions it does not compile itself through this: the one at steppc,
+// on the frame of the JIT function. f->PC is that instruction (the line of a VM abort). NEXTOP returns.
+static int StepScriptFunc(VMFrame *f, const VMOP *steppc, VMReturn *ret, int numret)
+#else
 static int ExecScriptFunc(VMFrameStack *stack, VMReturn *ret, int numret)
+#endif
 {
 #if COMPGOTO
 	static void * const ops[256] =
@@ -37,13 +43,19 @@ static int ExecScriptFunc(VMFrameStack *stack, VMReturn *ret, int numret)
 #endif
 	//const VMOP *exception_frames[MAX_TRY_DEPTH];
 	//int try_depth = 0;
+#ifndef VMEXEC_STEP
 	VMFrame *f = stack->TopFrame();
+#endif
 	VMScriptFunction *sfunc = static_cast<VMScriptFunction *>(f->Func);
 	const int *konstd = sfunc->KonstD;
 	const double *konstf = sfunc->KonstF;
 	const FString *konsts = sfunc->KonstS;
 	const FVoidObj *konsta = sfunc->KonstA;
+#ifdef VMEXEC_STEP
+	f->PC = steppc;
+#else
 	f->PC = sfunc->Code;
+#endif
 	const VMOP *&pc = f->PC;
 
 	assert(!(f->Func->VarFlags & VARF_Native) && "Only script functions should ever reach VMExec");
@@ -61,8 +73,13 @@ static int ExecScriptFunc(VMFrameStack *stack, VMReturn *ret, int numret)
 #if !COMPGOTO
 	VM_UBYTE op;
 	for(;;) {
+#ifndef VMEXEC_STEP
 	DebugServer::RuntimeEvents::EmitInstructionExecutionEvent(stack, ret, numret, pc);
+#endif
 	switch(op = pc->op, a = pc->a, op)
+#elif defined(VMEXEC_STEP)
+	a = pc->a;
+	goto *ops[pc->op];
 #else
 	pc--;
 	NEXTOP;
@@ -2015,9 +2032,11 @@ static int ExecScriptFunc(VMFrameStack *stack, VMReturn *ret, int numret)
 #endif
 	catch (CVMAbortException &err)
 	{
+#ifndef VMEXEC_STEP	// (the JIT function adds its line once, on its way out)
 		err.MaybePrintMessage();
 		err.stacktrace.AppendFormat("Called from %s at %s, line %d\n", sfunc->PrintableName, sfunc->SourceFileName.GetChars(), sfunc->PCToLine(pc));
 		// PrintParameters(reg.param + f->NumParam - B, B);
+#endif
 		throw;
 	}
 }
@@ -2311,6 +2330,7 @@ static void SetReturn(const VMRegisters &reg, VMFrame *frame, VMReturn *ret, VM_
 	}
 }
 
+#ifndef VMEXEC_STEP
 static int Exec(VMFunction *func, VMValue *params, int numparams, VMReturn *ret, int numret)
 {
 	VMCalls[0]++;
@@ -2329,3 +2349,4 @@ static int Exec(VMFunction *func, VMValue *params, int numparams, VMReturn *ret,
 	stack->PopFrame();
 	return numret;
 }
+#endif

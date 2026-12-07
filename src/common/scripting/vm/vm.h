@@ -47,11 +47,12 @@ extern FMemArena ClassDataAllocator;
 
 void JitRelease();
 
-#ifdef HAVE_VM_JIT_A64
+#if defined(HAVE_VM_JIT_A64) || defined(HAVE_VM_JIT_ARM32)
 class VMFunction;
 struct VMReturn;
 struct VMValue;
-// Default VMFunction::JitCall: calls ScriptCall, catches any exception and returns -1 (jit_a64/jit_runtime.cpp)
+// Default VMFunction::JitCall: calls ScriptCall, catches any exception and returns -1 (jit_a64/jit_runtime.cpp,
+// jit_arm32/jit_arm32.cpp)
 int JitCallNoThrow(VMFunction *func, VMValue *params, int numparams, VMReturn *ret, int numret);
 #endif
 
@@ -455,8 +456,8 @@ public:
 
 	int(*ScriptCall)(VMFunction *func, VMValue *params, int numparams, VMReturn *ret, int numret) = nullptr;
 
-#ifdef HAVE_VM_JIT_A64
-	// What arm64 JIT code calls instead of ScriptCall. C++ exceptions must never unwind through JIT frames: the C++
+#if defined(HAVE_VM_JIT_A64) || defined(HAVE_VM_JIT_ARM32)
+	// What arm64 / 32-bit ARM JIT code calls instead of ScriptCall. C++ exceptions must never unwind through JIT frames: the C++
 	// runtime (libc++_shared) has its own copy of the unwinder, which never sees the unwind info registered for JIT
 	// code. So this returns -1 instead of throwing, with the exception kept aside (jit_a64/jit_runtime.cpp). A JIT
 	// compiled function points it at its raw code and ScriptCall at a wrapper that rethrows for C++ callers.

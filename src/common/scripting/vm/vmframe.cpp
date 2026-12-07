@@ -47,7 +47,13 @@ CUSTOM_CVAR(Bool, vm_jit, true, CVAR_NOINITCALL)
 	Printf("You must restart " GAMENAME " for this change to take effect.\n");
 	Printf("This cvar is currently not saved. You must specify it on the command line.");
 }
+#ifdef HAVE_VM_JIT_ARM32
+// 32-bit ARM: a function is compiled on its first call. Compiling all of them at startup would put the code of the
+// never called ones into a 4 GB address space that is short already (Selaco).
+CUSTOM_CVAR(Bool, vm_jit_aot, false, CVAR_NOINITCALL)
+#else
 CUSTOM_CVAR(Bool, vm_jit_aot, true, CVAR_NOINITCALL)
+#endif
 {
 	Printf("You must restart " GAMENAME " for this change to take effect.\n");
 	Printf("This cvar is currently not saved. You must specify it on the command line.");
