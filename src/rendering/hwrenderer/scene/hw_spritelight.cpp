@@ -415,7 +415,8 @@ void hw_GetDynModelLight(AActor *self, FDynLightData &modellightdata, double tic
 		AActor* mo = players[consoleplayer].mo;
 		if (mo) {
 			for (auto* light : self->Level->playerLights) {
-				if (light->ShouldLightActor(self))
+				// (no sector: not placed yet, made or recreated this tic)
+				if (light->Sector && light->ShouldLightActor(self))
 				{
 					AddLightToList(modellightdata, light->Sector->PortalGroup, light, true, ticFrac);
 				}

@@ -175,7 +175,8 @@ void HWFlat::SetupLights(HWDrawInfo *di, FDynLightData &lightdata, int portalgro
 	AActor *mo = players[consoleplayer].mo;
 	if (mo) {
 		for (auto* l : level.playerLights) {
-			if (!l->IsActive() || l->DontLightMap() || !l->target || l->target->master != mo) {
+			// (no sector: not placed yet, made or recreated this tic)
+			if (!l->IsActive() || !l->Sector || l->DontLightMap() || !l->target || l->target->master != mo) {
 				continue;
 			}
 

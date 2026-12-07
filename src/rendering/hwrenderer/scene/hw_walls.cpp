@@ -557,7 +557,8 @@ void HWWall::SetupLights(HWDrawInfo*di, FDynLightData &lightdata)
 	AActor* mo = players[consoleplayer].mo;
 	if (mo) {
 		for(auto *light : di->Level->playerLights) {
-			if (!light->IsActive() || light->DontLightMap() || !light->target || light->target->master != mo) {
+			// (no sector: not placed yet, made or recreated this tic)
+			if (!light->IsActive() || !light->Sector || light->DontLightMap() || !light->target || light->target->master != mo) {
 				continue;
 			}
 

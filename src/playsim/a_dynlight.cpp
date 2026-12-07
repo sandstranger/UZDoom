@@ -431,7 +431,10 @@ void FDynamicLight::UpdateLocation()
 			Pos = target->Vec3Offset(m_off.X * c + m_off.Y * s, m_off.X * s - m_off.Y * c, m_off.Z + target->GetBobOffset());
 		}
 		
-		LastSector = Sector;
+		// A light made this tic (all of them after loading a savegame: they are made again) has no sector yet: it
+		// starts in the one it is in, as LastPos does. LastSector stayed null until the next tic, and a frame drawn
+		// before it crashed in the interpolated PosRelative (Selaco).
+		LastSector = Sector ? Sector : target->subsector->sector;
 		Sector = target->subsector->sector;	// Get the render sector. target->Sector is the sector according to play logic.
 
 		if (!(target->flags5 & MF5_NOINTERACTION))

@@ -229,6 +229,8 @@ struct FDynamicLight
 
 	inline DVector3 PosRelative(int portalgroup, double ticFrac) const
 	{
+		// not placed yet (no last sector): nothing to interpolate from
+		if (LastSector == nullptr) return PosRelative(portalgroup);
 		DVector3 lp = LastPos + Level->Displacements.getOffset(LastSector->PortalGroup, portalgroup);
 		return	lp + ((Pos + Level->Displacements.getOffset(Sector->PortalGroup, portalgroup) - lp) * ticFrac);
 	}
