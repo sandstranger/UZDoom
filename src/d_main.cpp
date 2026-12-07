@@ -4756,7 +4756,7 @@ static int D_DoomMain_Internal (void)
 			{
 				unsigned kept = 0, read = 0;
 				FIWadManager::InfoCacheStats(kept, read);
-				Printf(TEXTCOLOR_YELLOW "  before the IWAD %.0f ms (start %.0f ms, IWAD list and its strings %.0f ms), game info %.0f ms, "
+				Printf(TEXTCOLOR_YELLOW "  before the IWAD %.0f ms (start %.0f ms, IWAD list %.0f ms), game info %.0f ms, "
 					"IWAD search %.0f ms (%u IWADINFO kept from earlier starts, %u read from their files)\n",
 					(afterIwadNS - startupStartNS) / 1e6, (beforeIwadNS - startupStartNS) / 1e6,
 					iwadListMs, gameInfoMs, findIwadMs, kept, read);

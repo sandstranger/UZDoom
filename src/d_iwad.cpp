@@ -346,11 +346,11 @@ FIWadManager::FIWadManager(const char *firstfn, const char *optfn)
 	}
 	FileSys::LumpFilterInfo lfi;
 	GetReserved(lfi);
+	mBaseFiles = fns;
 
 	if (check.InitMultipleFiles(fns, &lfi, nullptr))
 	{
-		// this is for the IWAD picker. As we have a filesystem open here that contains the base files, it is the easiest place to load the strings early.
-		GStrings.LoadStrings(check, language);
+		// (the IWAD picker's strings: LoadPickerStrings, when it is shown - D_InitGame loads the table anyway)
 		int num = check.CheckNumForName("IWADINFO");
 		if (num >= 0)
 		{
@@ -361,6 +361,27 @@ FIWadManager::FIWadManager(const char *firstfn, const char *optfn)
 	}
 }
 
+
+//==========================================================================
+//
+// The strings of the IWAD picker, from the base files: read only when the picker is shown (most starts have no
+// picker - none on Android - and D_InitGame loads the string table anew)
+//
+//==========================================================================
+
+void FIWadManager::LoadPickerStrings()
+{
+	if (mPickerStrings) return;
+	mPickerStrings = true;
+	FileSystem check;
+	FileSys::LumpFilterInfo lfi;
+	GetReserved(lfi);
+	std::vector<FileSys::ResourceName> fns = mBaseFiles;
+	if (check.InitMultipleFiles(fns, &lfi, nullptr))
+	{
+		GStrings.LoadStrings(check, language);
+	}
+}
 
 //==========================================================================
 //
@@ -1094,6 +1115,7 @@ int FIWadManager::IdentifyVersion (std::vector<FileSys::ResourceName>&wadfiles, 
 			info.LauncherHeight = ui_launcher_height;
 		}
 
+		LoadPickerStrings();
 		const bool pickRes = I_PickIWad(queryiwad || showlauncher || HoldingQueryKey(queryiwad_key), info);
 		pick = info.SaveInfo();
 		disableautoload = !!(info.DefaultStartFlags & 1);

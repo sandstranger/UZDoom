@@ -369,7 +369,7 @@ unsigned int FHardwareTexture::CreateCompressedTexture(unsigned char* buffer, in
 		}
 		if (!ok)
 		{
-			ok = BCT_TranscodeToETC2(data.Data(), size, w, h, 1, bcFormat) > 0;
+			ok = ETC2Cache::Transcode(data.Data(), size, w, h, 1, bcFormat) > 0;
 			if (ok && cached)
 				ETC2Cache::Put(hash, data.Data(), size);
 		}
@@ -591,7 +591,7 @@ bool FHardwareTexture::CreateCompressed(FImageSource *src, int texunit, bool red
 		}
 		if (!ok)
 		{
-			ok = BCT_TranscodeToETC2(base, baseSize, bw, bh, baseMips, bcFormat) > 0;
+			ok = ETC2Cache::Transcode(base, baseSize, bw, bh, baseMips, bcFormat) > 0;
 			if (ok && cached)
 				ETC2Cache::Put(hash, base, baseSize);
 		}

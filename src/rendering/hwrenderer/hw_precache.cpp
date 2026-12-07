@@ -32,6 +32,8 @@
 #include "hw_models.h"
 #include "d_main.h"
 #include "selaco.h"
+#include "i_time.h"
+#include "etc2cache.h"
 
 EXTERN_CVAR(Bool, gl_precache)
 EXTERN_CVAR(Bool, gl_precache_level)
@@ -163,6 +165,11 @@ void hw_unloadTexture(FGameTexture* tex) {
 
 void hw_PrecacheTexture(uint8_t *texhitlist, TMap<PClassActor*, bool> &actorhitlist)
 {
+	// (Selaco mode: the steps' times and the ETC2 cache's work, printed at the end)
+	const uint64_t startNS = I_nsTime();
+	uint64_t collectNS = 0, actorsNS = 0, markNS = 0, registerNS = 0, texturesNS = 0, endNS = 0;
+	unsigned precachedTextures = 0, precachedSprites = 0, builtModels = 0;
+	if (g_SelacoMode) ETC2Cache::TakeStats();	// (what came before is not this precache's)
 	TMap<FTexture*, bool> allTextures;
 	TArray<FTexture*> layers;
 
@@ -204,6 +211,7 @@ void hw_PrecacheTexture(uint8_t *texhitlist, TMap<PClassActor*, bool> &actorhitl
 		}
 	}
 
+	collectNS = I_nsTime();
 	SpriteHits *spritelist = new SpriteHits[sprites.Size()];
 	SpriteHits **spritehitlist = new SpriteHits*[TexMan.NumTextures()];
 	TMap<PClassActor*, bool>::Iterator it(actorhitlist);
@@ -344,6 +352,7 @@ void hw_PrecacheTexture(uint8_t *texhitlist, TMap<PClassActor*, bool> &actorhitl
 	}
 
 	
+	actorsNS = I_nsTime();
 	// delete everything unused before creating any new resources to avoid memory usage peaks.
 
 	// delete unused models
@@ -408,6 +417,7 @@ void hw_PrecacheTexture(uint8_t *texhitlist, TMap<PClassActor*, bool> &actorhitl
 		paira->Key->CleanUnused();
 	}
 
+	markNS = I_nsTime();
 	if (gl_precache || gl_precache_level)
 	{
 		cycle_t precache;
@@ -440,6 +450,7 @@ void hw_PrecacheTexture(uint8_t *texhitlist, TMap<PClassActor*, bool> &actorhitl
 			}
 		}
 
+		registerNS = I_nsTime();
 		// cache all used textures
 		for (int i = cnt - 1; i >= 0; i--)
 		{
@@ -447,15 +458,18 @@ void hw_PrecacheTexture(uint8_t *texhitlist, TMap<PClassActor*, bool> &actorhitl
 			if (gtex != nullptr)
 			{
 				PrecacheTexture(gtex, texhitlist[i]);
+				if (texhitlist[i] & (FTextureManager::HIT_Wall | FTextureManager::HIT_Flat | FTextureManager::HIT_Sky)) precachedTextures++;
 				if (spritehitlist[i] != nullptr && (*spritehitlist[i]).CountUsed() > 0)
 				{
 					PrecacheSprite(gtex, *spritehitlist[i]);
+					precachedSprites++;
 				}
 			}
 		}
 
-
+		texturesNS = I_nsTime();
 		FImageSource::EndPrecaching();
+		endNS = I_nsTime();
 		
 
 		// cache all used models
@@ -463,7 +477,10 @@ void hw_PrecacheTexture(uint8_t *texhitlist, TMap<PClassActor*, bool> &actorhitl
 		for (unsigned i = 0; i < Models.Size(); i++)
 		{
 			if (modellist[i])
+			{
 				Models[i]->BuildVertexBuffer(renderer);
+				builtModels++;
+			}
 		}
 		delete renderer;
 
@@ -474,4 +491,19 @@ void hw_PrecacheTexture(uint8_t *texhitlist, TMap<PClassActor*, bool> &actorhitl
 	delete[] spritehitlist;
 	delete[] spritelist;
 	delete[] modellist;
+
+	if (g_SelacoMode)
+	{
+		const uint64_t doneNS = I_nsTime();
+		auto ms = [](uint64_t from, uint64_t to) { return from != 0 && to >= from ? (to - from) / 1e6 : 0.; };
+		Printf("  texture precache: all textures listed %.0f ms, actors %.0f ms, marked and unused freed %.0f ms, images registered %.0f ms, "
+			"%u textures and %u sprites %.0f ms, precache end %.0f ms, %u models %.0f ms\n",
+			ms(startNS, collectNS), ms(collectNS, actorsNS), ms(actorsNS, markNS), ms(markNS, registerNS),
+			precachedTextures, precachedSprites, ms(registerNS, texturesNS), ms(texturesNS, endNS), builtModels, ms(endNS != 0 ? endNS : markNS, doneNS));
+		const ETC2Cache::Stats st = ETC2Cache::TakeStats();
+		Printf("  ETC2 cache: %u from RAM, %u from disk (%.1f MB) and %u missed %.0f ms, %.1f MB hashed %.0f ms, %u transcoded %.0f ms, "
+			"cache folder walked (%u files) %.0f ms\n",
+			st.ramHits, st.diskHits, st.readBytes / 1048576.0, st.misses, st.readMs, st.hashBytes / 1048576.0, st.hashMs,
+			st.transcodes, st.transcodeMs, st.folderFiles, st.folderMs);
+	}
 }

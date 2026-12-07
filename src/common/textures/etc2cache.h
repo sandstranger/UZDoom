@@ -24,4 +24,15 @@ namespace ETC2Cache
 	bool TryClearRam();
 	// Waits for the queued disk writes and stops the writer (the engine's shutdown)
 	void Shutdown();
+	// BCT_TranscodeToETC2, counted in the stats (the renderers' BC images)
+	int Transcode(unsigned char *buffer, size_t size, int w, int h, int mips, int format);
+
+	// What the cache did since the last call (any thread counts): the level precache prints it
+	struct Stats
+	{
+		uint32_t ramHits = 0, diskHits = 0, misses = 0, transcodes = 0, folderFiles = 0;
+		uint64_t hashBytes = 0, readBytes = 0;
+		double hashMs = 0, readMs = 0, transcodeMs = 0, folderMs = 0;
+	};
+	Stats TakeStats();
 }

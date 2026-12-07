@@ -11,6 +11,7 @@
 #include <string.h>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <filesystem>
@@ -29,6 +30,19 @@
 
 namespace
 {
+	// The stats (TakeStats): counters any thread adds to
+	struct StatCounters
+	{
+		std::atomic<uint32_t> ramHits{ 0 }, diskHits{ 0 }, misses{ 0 }, transcodes{ 0 }, folderFiles{ 0 };
+		std::atomic<uint64_t> hashBytes{ 0 }, readBytes{ 0 }, hashNS{ 0 }, readNS{ 0 }, transcodeNS{ 0 }, folderNS{ 0 };
+	};
+	StatCounters &Counters = *new StatCounters;	// (never destroyed, like the state below)
+
+	uint64_t StatNow()
+	{
+		return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+	}
+
 	// (the loader threads read the settings: atomics the CVARs publish)
 	std::atomic<bool> CacheOn{ true };
 	std::atomic<int> DiskLimitMB{ 4096 }, RamLimitMB{ sizeof(void *) == 4 ? 16 : 128 };
@@ -121,6 +135,8 @@ namespace
 	{
 		if (S.diskReady)
 			return;
+		const uint64_t startNS = StatNow();
+		uint32_t files = 0;
 		const char *launcherDir = LauncherDir.load(std::memory_order_acquire);
 		if (launcherDir != nullptr && *launcherDir)
 			S.dir = launcherDir;
@@ -138,9 +154,12 @@ namespace
 			{
 				auto size = it->file_size(ec2);
 				if (!ec2) S.diskBytes += size;
+				files++;
 			}
 		}
 		S.diskReady = true;
+		Counters.folderFiles += files;
+		Counters.folderNS += StatNow() - startNS;
 		Printf("ETC2 texture cache: %s, %llu MB\n", S.dir.c_str(), (unsigned long long)(S.diskBytes >> 20));
 	}
 
@@ -249,6 +268,12 @@ bool ETC2Cache::Enabled()
 
 uint64_t ETC2Cache::Hash(const void *bcData, size_t size, int w, int h, int bcFormat, int mips)
 {
+	const uint64_t startNS = StatNow();
+	struct Count
+	{
+		uint64_t startNS, size;
+		~Count() { Counters.hashBytes += size; Counters.hashNS += StatNow() - startNS; }
+	} count{ startNS, size };
 	// FNV-1a over the data, then the description
 	const uint8_t *p = (const uint8_t *)bcData;
 	uint64_t hash = 14695981039346656037ULL;
@@ -269,6 +294,7 @@ uint64_t ETC2Cache::Hash(const void *bcData, size_t size, int w, int h, int bcFo
 
 bool ETC2Cache::Get(uint64_t hash, void *out, size_t size)
 {
+	const uint64_t startNS = StatNow();
 	{
 		std::lock_guard<std::mutex> lock(S.ramMutex);
 		auto it = S.ramIndex.find(hash);
@@ -276,9 +302,13 @@ bool ETC2Cache::Get(uint64_t hash, void *out, size_t size)
 		{
 			S.ramList.splice(S.ramList.begin(), S.ramList, it->second);
 			memcpy(out, it->second->data.data(), size);
+			Counters.ramHits++;
+			Counters.readNS += StatNow() - startNS;
 			return true;
 		}
 	}
+	// (the folder's first walk is counted on its own)
+	const uint64_t folderNS = Counters.folderNS.load();
 
 	std::string path;
 	{
@@ -287,7 +317,12 @@ bool ETC2Cache::Get(uint64_t hash, void *out, size_t size)
 		path = FilePath(S.dir, hash);
 	}
 	FILE *f = fopen(path.c_str(), "rb");
-	if (f == nullptr) return false;
+	if (f == nullptr)
+	{
+		Counters.misses++;
+		Counters.readNS += StatNow() - startNS - (Counters.folderNS.load() - folderNS);
+		return false;
+	}
 	EtcCacheHeader h;
 	bool ok = fread(&h, sizeof(h), 1, f) == 1 && memcmp(h.magic, "UZE2", 4) == 0 && h.version == CacheVersion &&
 		h.hash == hash && h.size == size && fread(out, 1, size, f) == size;
@@ -296,10 +331,15 @@ bool ETC2Cache::Get(uint64_t hash, void *out, size_t size)
 	if (!ok)
 	{
 		fs::remove(path, ec);	// broken, or another image's: made again
+		Counters.misses++;
+		Counters.readNS += StatNow() - startNS - (Counters.folderNS.load() - folderNS);
 		return false;
 	}
 	fs::last_write_time(path, fs::file_time_type::clock::now(), ec);	// (recently used: evicted last)
 	PutRam(hash, out, size);
+	Counters.diskHits++;
+	Counters.readBytes += size;
+	Counters.readNS += StatNow() - startNS - (Counters.folderNS.load() - folderNS);
 	return true;
 }
 
@@ -335,9 +375,38 @@ void ETC2Cache::EncodeBGRA(const uint8_t *bgra, int w, int h, int levels, std::v
 		if (Get(hash, out.data(), size))
 			return;
 	}
+	const uint64_t startNS = StatNow();
 	BCT_EncodeBGRAToETC2(bgra, w, h, levels, out.data());
+	Counters.transcodes++;
+	Counters.transcodeNS += StatNow() - startNS;
 	if (cached)
 		Put(hash, out.data(), size);
+}
+
+int ETC2Cache::Transcode(unsigned char *buffer, size_t size, int w, int h, int mips, int format)
+{
+	const uint64_t startNS = StatNow();
+	const int result = BCT_TranscodeToETC2(buffer, size, w, h, mips, format);
+	Counters.transcodes++;
+	Counters.transcodeNS += StatNow() - startNS;
+	return result;
+}
+
+ETC2Cache::Stats ETC2Cache::TakeStats()
+{
+	Stats s;
+	s.ramHits = Counters.ramHits.exchange(0);
+	s.diskHits = Counters.diskHits.exchange(0);
+	s.misses = Counters.misses.exchange(0);
+	s.transcodes = Counters.transcodes.exchange(0);
+	s.folderFiles = Counters.folderFiles.exchange(0);
+	s.hashBytes = Counters.hashBytes.exchange(0);
+	s.readBytes = Counters.readBytes.exchange(0);
+	s.hashMs = Counters.hashNS.exchange(0) / 1e6;
+	s.readMs = Counters.readNS.exchange(0) / 1e6;
+	s.transcodeMs = Counters.transcodeNS.exchange(0) / 1e6;
+	s.folderMs = Counters.folderNS.exchange(0) / 1e6;
+	return s;
 }
 
 bool ETC2Cache::TryClearRam()

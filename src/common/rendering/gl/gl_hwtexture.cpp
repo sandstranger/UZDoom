@@ -431,7 +431,7 @@ int PrepareCompressedUpload(unsigned char* buffer, size_t totalSize, int w, int 
 		if (ETC2Cache::Get(hash, buffer, totalSize))
 			return BCT_ETC2Format(format);
 	}
-	if (BCT_TranscodeToETC2(buffer, totalSize, w, h, numMips, format) <= 0)
+	if (ETC2Cache::Transcode(buffer, totalSize, w, h, numMips, format) <= 0)
 		return format;
 	if (cached)
 		ETC2Cache::Put(hash, buffer, totalSize);

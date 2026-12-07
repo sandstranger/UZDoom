@@ -141,6 +141,9 @@ class FIWadManager
 	TArray<FString> mOrderNames;
 	TArray<FFoundWadInfo> mFoundWads;
 	TArray<int> mLumpsFound;
+	std::vector<FileSys::ResourceName> mBaseFiles;	// (the IWAD picker's strings are read from them)
+	bool mPickerStrings = false;
+	void LoadPickerStrings();
 
 	void ParseIWadInfo(const char *fn, const char *data, int datasize, FIWADInfo *result = nullptr);
 	int ScanIWAD (const char *iwad);
