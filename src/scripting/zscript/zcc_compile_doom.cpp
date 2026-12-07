@@ -32,6 +32,9 @@
 #include "v_text.h"
 #include "p_lnspec.h"
 #include "v_video.h"
+#include "printf.h"
+#include "selaco.h"
+#include <chrono>
 
 
 bool isActor(PContainerType *type);
@@ -50,15 +53,31 @@ VMFunction* GetFuncConst(FxExpression* ex, FCompileContext& ctx);
 
 int ZCCDoomCompiler::Compile()
 {
+	// (Selaco mode: the steps timed in the log)
+	auto ms = []() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
+	double t[10];
+	t[0] = ms();
 	CreateClassTypes();
+	t[1] = ms();
 	CreateStructTypes();
+	t[2] = ms();
 	CompileAllConstants();
+	t[3] = ms();
 	CompileAllFields();
+	t[4] = ms();
 	CompileAllProperties();
+	t[5] = ms();
 	InitDefaults();
+	t[6] = ms();
 	InitFunctions();
+	t[7] = ms();
 	CompileStates();
+	t[8] = ms();
 	InitDefaultFunctionPointers();
+	t[9] = ms();
+	if (g_SelacoMode)
+		Printf(TEXTCOLOR_GOLD "    compile: classes %.0f, structs %.0f, constants %.0f, fields %.0f, properties %.0f, defaults %.0f, functions %.0f, states %.0f, function pointers %.0f ms\n",
+			t[1] - t[0], t[2] - t[1], t[3] - t[2], t[4] - t[3], t[5] - t[4], t[6] - t[5], t[7] - t[6], t[8] - t[7], t[9] - t[8]);
 	return FScriptPosition::ErrorCounter;
 }
 

@@ -291,20 +291,29 @@ public:
 		SpaceWidth = 9;
 		GlobalKerning = 0;
 
+		// The glyphs' pictures are made when first asked for (see FFont::LazyGlyphs)
 		Chars.Resize(LastChar - FirstChar + 1);
+		LazyGlyphs.assign(LastChar - FirstChar + 1, 0);
 		for (int i = FirstChar; i <= LastChar; i++)
 		{
 			if (hexdata.glyphmap[i] > 0)
 			{
 				auto offset = hexdata.glyphmap[i];
 				int size = hexdata.glyphdata[offset] / 16;
-				Chars[i - FirstChar].OriginalPic = MakeGameTexture(new FImageTexture(new FHexFontChar(&hexdata.glyphdata[offset + 1], size, size * 9, 16)), nullptr, ETextureType::FontChar);
 				Chars[i - FirstChar].XMove = size * spacing;
-				TexMan.AddGameTexture(Chars[i - FirstChar].OriginalPic);
+				LazyGlyphs[i - FirstChar] = 1;
 			}
 			else Chars[i - FirstChar].XMove = spacing;
 
 		}
+		const int first = FirstChar;
+		LazyGlyphMaker = [first](int index) -> FGameTexture *
+		{
+			auto offset = hexdata.glyphmap[index + first];
+			if (offset == 0) return nullptr;
+			int size = hexdata.glyphdata[offset] / 16;
+			return MakeGameTexture(new FImageTexture(new FHexFontChar(&hexdata.glyphdata[offset + 1], size, size * 9, 16)), nullptr, ETextureType::FontChar);
+		};
 	}
 
 	//==========================================================================
@@ -355,20 +364,29 @@ public:
 		FontHeight = 18;
 		SpaceWidth = 9;
 		GlobalKerning = -1;
+		// The glyphs' pictures are made when first asked for (see FFont::LazyGlyphs)
 		Chars.Resize(LastChar - FirstChar + 1);
+		LazyGlyphs.assign(LastChar - FirstChar + 1, 0);
 		for (int i = FirstChar; i <= LastChar; i++)
 		{
 			if (hexdata.glyphmap[i] > 0)
 			{
 				auto offset = hexdata.glyphmap[i];
 				int size = hexdata.glyphdata[offset] / 16;
-				Chars[i - FirstChar].OriginalPic = MakeGameTexture(new FImageTexture(new FHexFontChar2(&hexdata.glyphdata[offset + 1], size, 2 + size * 8, 18)), nullptr, ETextureType::FontChar);
 				Chars[i - FirstChar].XMove = size * spacing;
-				TexMan.AddGameTexture(Chars[i - FirstChar].OriginalPic);
+				LazyGlyphs[i - FirstChar] = 1;
 			}
 			else Chars[i - FirstChar].XMove = spacing;
 
 		}
+		const int first = FirstChar;
+		LazyGlyphMaker = [first](int index) -> FGameTexture *
+		{
+			auto offset = hexdata.glyphmap[index + first];
+			if (offset == 0) return nullptr;
+			int size = hexdata.glyphdata[offset] / 16;
+			return MakeGameTexture(new FImageTexture(new FHexFontChar2(&hexdata.glyphdata[offset + 1], size, 2 + size * 8, 18)), nullptr, ETextureType::FontChar);
+		};
 	}
 
 	//==========================================================================

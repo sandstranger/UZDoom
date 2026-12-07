@@ -146,6 +146,8 @@ public:
 	static FImageSource *CreateFromScanCache(int lumpnum, int type, const uint8_t *header, size_t size);
 	// (set while a scan is recorded: GetImage hands it each image it made with the reader still open)
 	static void (*ScanCaptureHook)(FImageSource *image, FileReader &data, int lumpnum);
+	// (the image header cache, texturemanager.cpp: GetImage asks it first for a lump that has no image yet; null: none)
+	static FImageSource *(*HeaderCacheLookup)(int lumpnum);
 	virtual int getGLFormat() const { return 0; }
 	virtual int getVKFormat() const { return 0; }
 

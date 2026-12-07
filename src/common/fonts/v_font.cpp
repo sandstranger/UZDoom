@@ -53,6 +53,14 @@
 #include <exception>
 #include "freetype/tttables.h"
 #include <stdexcept>
+#include <chrono>
+#include "selaco.h"
+
+// (Selaco mode: the steps of the startup timed in the log)
+static double StartupStepMs()
+{
+	return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 
 // MACROS ------------------------------------------------------------------
 
@@ -908,9 +916,11 @@ EColorRange V_ParseFontColor (const uint8_t *&color_value, int normalcolor, int 
 
 void V_InitFonts()
 {
+	const double tStart = StartupStepMs();
 	sheetBitmaps.Clear();
 	CreateLuminosityTranslationRanges();
 	V_InitCustomFonts();
+	const double tHex = StartupStepMs();
 
 	FFont *CreateHexLumpFont(const char *fontname, int lump);
 	FFont *CreateHexLumpFont2(const char *fontname, int lump);
@@ -921,6 +931,7 @@ void V_InitFonts()
 	
 	NewSmallFont = CreateHexLumpFont2("NewSmallFont", lump);
 	auto newSmallFontPreOverride = NewSmallFont;
+	const double tRest = StartupStepMs();
 	
 	{
 		auto fontcvar = FindCVar("fontOverride_NewSmallFont", nullptr);
@@ -946,6 +957,9 @@ void V_InitFonts()
 	V_GetFont("IndexFont", "INDEXFON");	// detect potential replacements for this one.
 
 	FFont::UpdateAdvFontMappingTables();
+	if (g_SelacoMode)
+		Printf(TEXTCOLOR_GOLD "  fonts: FONTDEFS and the fonts/ folders %.0f ms, hex fonts %.0f ms, console fonts %.0f ms\n",
+			tHex - tStart, tRest - tHex, StartupStepMs() - tRest);
 }
 
 void V_LoadTranslations()

@@ -41,6 +41,13 @@
 #include "zcc_compile_doom.h"
 #include "r_vanillatrans.h"
 #include "selaco.h"
+#include <chrono>
+
+// (Selaco mode: the steps of the startup timed in the log)
+static double StartupStepMs()
+{
+	return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 
 // EXTERNAL FUNCTION PROTOTYPES --------------------------------------------
 void InitThingdef();
@@ -411,12 +418,16 @@ void ParseScripts()
 	bool firstLump = true;
 	while ((lump = fileSystem.FindLump("ZSCRIPT", &lastlump)) != -1)
 	{
+		const double tParse = StartupStepMs();
 		ZCCParseState state;
 		auto newns = ParseOneScript(lump, state);
 		PSymbolTable symtable;
+		const double tCompile = StartupStepMs();
 
 		ZCCDoomCompiler cc(state, NULL, symtable, newns, lump, state.ParseVersion);
 		cc.Compile();
+		if (g_SelacoMode)
+			Printf(TEXTCOLOR_GOLD "  zscript %s: parse %.0f ms, compile %.0f ms\n", fileSystem.GetFileFullPath(lump).c_str(), tCompile - tParse, StartupStepMs() - tCompile);
 
 		if (FScriptPosition::ErrorCounter > 0)
 		{
@@ -455,13 +466,17 @@ void LoadActors()
 	timer.Reset(); timer.Clock();
 	FScriptPosition::ResetErrorCounter();
 
+	const double tInit = StartupStepMs();
 	SetDoomCompileEnvironment();
 	InitThingdef();
+	const double tZScript = StartupStepMs();
 	FScriptPosition::StrictErrors = true;
 	ParseScripts();
+	const double tDecorate = StartupStepMs();
 
 	FScriptPosition::StrictErrors = strictdecorate;
 	ParseAllDecorate();
+	const double tFlags = StartupStepMs();
 
 	// If preferring vanilla, check if any Actors from DECORATE/ZScript were relying on transparency.
 	for (auto cls : PClass::AllClasses)
@@ -475,8 +490,10 @@ void LoadActors()
 	}
 
 	SynthesizeFlagFields();
+	const double tBuild = StartupStepMs();
 
 	FunctionBuildList.Build();
+	const double tChecks = StartupStepMs();
 
 	if (FScriptPosition::ErrorCounter > 0)
 	{
@@ -577,6 +594,9 @@ void LoadActors()
 	}
 
 	timer.Unclock();
+	if (g_SelacoMode)
+		Printf(TEXTCOLOR_GOLD "  scripts: thingdef init %.0f ms, zscript %.0f ms, decorate %.0f ms, flag fields %.0f ms, function bodies %.0f ms, actor checks %.0f ms\n",
+			tZScript - tInit, tDecorate - tZScript, tFlags - tDecorate, tBuild - tFlags, tChecks - tBuild, StartupStepMs() - tChecks);
 	if (!batchrun) Printf("script parsing took %.2f ms\n", timer.TimeMS());
 
 	// Now we may call the scripted OnDestroy method.

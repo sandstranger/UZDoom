@@ -452,6 +452,16 @@ FImageSource * FImageSource::GetImage(int lumpnum, bool isflat)
 	// An image for this lump already exists. We do not need another one.
 	if (ImageForLump[lumpnum] != nullptr) return ImageForLump[lumpnum];
 
+	// (a PNG or DDS image, the same as the one below, from the first bytes of the lump kept from an earlier start)
+	if (HeaderCacheLookup != nullptr)
+	{
+		if (FImageSource *image = HeaderCacheLookup(lumpnum))
+		{
+			ImageForLump[lumpnum] = image;
+			return image;
+		}
+	}
+
 	auto data = fileSystem.OpenFileReader(lumpnum);
 	if (!data.isOpen())
 		return nullptr;
@@ -474,6 +484,7 @@ FImageSource * FImageSource::GetImage(int lumpnum, bool isflat)
 
 
 void (*FImageSource::ScanCaptureHook)(FImageSource *image, FileReader &data, int lumpnum) = nullptr;
+FImageSource *(*FImageSource::HeaderCacheLookup)(int lumpnum) = nullptr;
 
 // (see ScanCacheType; null when the bytes do not make that type of image)
 FImageSource *FImageSource::MakeFromScanCache(int lumpnum, int type, const uint8_t *header, size_t size)

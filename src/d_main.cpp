@@ -4231,7 +4231,11 @@ static int D_InitGame(const FIWADInfo* iwad_info, std::vector<FileSys::ResourceN
 	
 	CLOCK_START
 	V_InitFonts();
-	InitDoomFonts();
+	{
+		const uint64_t tGameFonts = I_nsTime();
+		InitDoomFonts();
+		if (g_SelacoMode) Printf(TEXTCOLOR_GOLD "  game fonts (InitDoomFonts) %.0f ms\n", (I_nsTime() - tGameFonts) / 1e6);
+	}
 	CLOCK_END("Font Startup")
 	V_LoadTranslations();
 	UpdateGenericUI(false);
@@ -4372,6 +4376,9 @@ static int D_InitGame(const FIWADInfo* iwad_info, std::vector<FileSys::ResourceN
 			return 0;
 		}
 	}
+
+	// (the images of the startup are made: the header cache is written if this start read new ones)
+	EndImageHeaderCache();
 
 	// [RH] Lock any cvars that should be locked now that we're
 	// about to begin the game.

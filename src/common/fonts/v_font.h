@@ -31,6 +31,8 @@
 #include "palettecontainer.h"
 #include "Trex/Atlas.hpp"
 #include "Trex/TextShaper.hpp"
+#include <functional>
+#include <vector>
 
 class FGameTexture;
 struct FRemapTable;
@@ -236,6 +238,8 @@ public:
 		MixedCase = other.MixedCase;
 		forceremap = other.forceremap;
 		Chars = other.Chars;
+		LazyGlyphs = other.LazyGlyphs;
+		LazyGlyphMaker = other.LazyGlyphMaker;
 		Translations = other.Translations;
 		lowercaselatinonly = other.lowercaselatinonly;
 		Lump = other.Lump;
@@ -272,6 +276,16 @@ protected:
 
 	TArray<CharData> Chars;
 	TArray<FTranslationID> Translations;
+
+	// Glyphs made when first asked for (the hex fonts: ~57000 of them each, nearly all never drawn, a texture of
+	// ~350 bytes each on 32 bit): a nonzero LazyGlyphs[i] is a glyph that is there but not made yet - Chars[i] has
+	// its XMove, LazyGlyphMaker makes its picture (also for a copy of the font). HasChar is what OriginalPic != nullptr
+	// was; MakeGlyph before a picture is used, MakeAllGlyphs before all of them are.
+	std::vector<uint8_t> LazyGlyphs;
+	std::function<FGameTexture *(int index)> LazyGlyphMaker;
+	bool HasChar(int index) const { return Chars[index].OriginalPic != nullptr || ((unsigned)index < LazyGlyphs.size() && LazyGlyphs[index] != 0); }
+	void MakeGlyph(int index) const;
+	void MakeAllGlyphs() const;
 
 	int Lump;
 	FName FontName = NAME_None;

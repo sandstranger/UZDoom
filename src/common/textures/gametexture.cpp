@@ -40,6 +40,9 @@
 #include "cmdlib.h"
 #include "m_round.h"
 #include "v_video.h"
+#include <cctype>
+#include <cstring>
+#include <unordered_map>
 
 FTexture *CreateBrightmapTexture(FImageSource*);
 
@@ -156,39 +159,63 @@ void FGameTexture::AddAutoMaterials()
 
 	if (flags & GTexf_AutoMaterialsAdded) return; // do this only once
 
-	// Whether any file lies in a layer's "<path>auto/" folder: this runs for every texture (Selaco: ~30000), each
-	// with two lookups for each of the 9 layers, while most resource files have few or none of these folders.
-	// (A lookup could only find a file in its folder: skipping an empty one finds what the lookups would.)
-	// Taken again when the file system changes.
-	static int presentFor[2] = { -1, -1 };
-	static bool present1[countof(autosearchpaths)], present2[countof(autosearchpaths2)];
-	if (presentFor[0] != fileSystem.GetNumEntries() || presentFor[1] != fileSystem.GetNumWads())
+	// This runs for every texture (Selaco: ~30000), each with two lookups of "<path>auto/<name>" for each of the 9
+	// layers. Such a lookup finds a lump named "<path>auto/<name>" or "<path>auto/<name>.<ext>" (CheckNumForFullName,
+	// <ext> without '.' and '/'), case ignored: what comes after "<path>auto/" in the lumps of these folders, as is
+	// and without its extension, is kept here (a 64 bit hash of it) with the layers that have it. A texture whose
+	// name is not among them would find nothing: its lookups are skipped. (A hash shared by two names only makes the
+	// lookups run.) Taken again when the file system changes.
+	constexpr size_t layerCount = countof(autosearchpaths) + countof(autosearchpaths2);
+	static_assert(layerCount <= 32, "the layers are bits of a 32 bit mask");
+	auto nameHash = [](const char *s, size_t len)
 	{
-		memset(present1, 0, sizeof(present1));
-		memset(present2, 0, sizeof(present2));
-		FString folders1[countof(autosearchpaths)], folders2[countof(autosearchpaths2)];
-		for (size_t i = 0; i < countof(autosearchpaths); i++) folders1[i] = FString(autosearchpaths[i].path) + "auto/";
-		for (size_t i = 0; i < countof(autosearchpaths2); i++) folders2[i] = FString(autosearchpaths2[i].path) + "auto/";
+		uint64_t h = 14695981039346656037ULL;
+		for (size_t i = 0; i < len; i++)
+		{
+			h ^= (uint8_t)tolower((unsigned char)s[i]);
+			h *= 1099511628211ULL;
+		}
+		return h;
+	};
+	static int namesFor[2] = { -1, -1 };
+	static std::unordered_map<uint64_t, uint32_t> autoNames;	// name hash -> bit i: layer i (autosearchpaths, then autosearchpaths2)
+	if (namesFor[0] != fileSystem.GetNumEntries() || namesFor[1] != fileSystem.GetNumWads())
+	{
+		autoNames.clear();
+		FString folders[layerCount];
+		for (size_t i = 0; i < countof(autosearchpaths); i++) folders[i] = FString(autosearchpaths[i].path) + "auto/";
+		for (size_t i = 0; i < countof(autosearchpaths2); i++) folders[countof(autosearchpaths) + i] = FString(autosearchpaths2[i].path) + "auto/";
 		for (int lump = 0, count = fileSystem.GetNumEntries(); lump < count; lump++)
 		{
 			const char *name = fileSystem.GetFileFullName(lump, false);
 			if (name == nullptr) continue;
-			if (*name == '/') name++;
-			for (size_t i = 0; i < countof(autosearchpaths); i++)
-				if (!present1[i] && strnicmp(name, folders1[i].GetChars(), folders1[i].Len()) == 0) present1[i] = true;
-			for (size_t i = 0; i < countof(autosearchpaths2); i++)
-				if (!present2[i] && strnicmp(name, folders2[i].GetChars(), folders2[i].Len()) == 0) present2[i] = true;
+			for (size_t i = 0; i < layerCount; i++)
+			{
+				if (strnicmp(name, folders[i].GetChars(), folders[i].Len()) != 0) continue;
+				const char *rest = name + folders[i].Len();
+				const size_t len = strlen(rest);
+				autoNames[nameHash(rest, len)] |= 1u << i;
+				const char *dot = strrchr(rest, '.');
+				if (dot != nullptr && strchr(dot, '/') == nullptr)
+					autoNames[nameHash(rest, size_t(dot - rest))] |= 1u << i;
+			}
 		}
-		presentFor[0] = fileSystem.GetNumEntries();
-		presentFor[1] = fileSystem.GetNumWads();
+		namesFor[0] = fileSystem.GetNumEntries();
+		namesFor[1] = fileSystem.GetNumWads();
 	}
 
 	FString searchname = GetName();
+	uint32_t layers = 0;
+	if (!autoNames.empty())
+	{
+		auto found = autoNames.find(nameHash(searchname.GetChars(), searchname.Len()));
+		if (found != autoNames.end()) layers = found->second;
+	}
 
 	for (size_t i = 0; i < countof(autosearchpaths); i++)
 	{
 		auto& layer = autosearchpaths[i];
-		if (!present1[i]) continue;
+		if (!(layers & (1u << i))) continue;
 		if (this->*(layer.pointer) == nullptr)	// only if no explicit assignment had been done.
 		{
 			FStringf lookup("%s%s%s", layer.path, "auto/", searchname.GetChars());
@@ -210,7 +237,7 @@ void FGameTexture::AddAutoMaterials()
 	for (size_t i = 0; i < countof(autosearchpaths2); i++)
 	{
 		auto& layer = autosearchpaths2[i];
-		if (!present2[i]) continue;
+		if (!(layers & (1u << (countof(autosearchpaths) + i)))) continue;
 		if (!this->Layers || this->Layers.get()->*(layer.pointer) == nullptr)	// only if no explicit assignment had been done.
 		{
 			FStringf lookup("%s%s%s", layer.path, "auto/", searchname.GetChars());

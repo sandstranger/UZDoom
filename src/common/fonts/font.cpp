@@ -815,6 +815,7 @@ FFont::~FFont ()
 
 void FFont::CheckCase()
 {
+	MakeAllGlyphs();
 	int lowercount = 0, uppercount = 0;
 	for (unsigned i = 0; i < Chars.Size(); i++)
 	{
@@ -1240,6 +1241,7 @@ static void RecordLuminosity(FImageSource* pic, int* minlum, int* maxlum)
 
 void FFont::RecordAllTextureColors(uint32_t *usedcolors)
 {
+	MakeAllGlyphs();
 	for (unsigned int i = 0; i < Chars.Size(); i++)
 	{
 		if (Chars[i].OriginalPic)
@@ -1365,19 +1367,19 @@ int FFont::GetCharCode(int code, bool needpic) const
 	{
 		// We need one special case for Turkish: If we have a lowercase-only font (like Raven's) and want to print the capital I, it must map to the dotless ı, because its own glyph will be the dotted i.
 		// This checks if the font has no small i, but does define the small dotless ı.
-		if (!MixedCase && code == 'I' && LastChar >= 0x131 && Chars['i' - FirstChar].OriginalPic == nullptr && Chars[0x131 - FirstChar].OriginalPic != nullptr)
+		if (!MixedCase && code == 'I' && LastChar >= 0x131 && !HasChar('i' - FirstChar) && HasChar(0x131 - FirstChar))
 		{
 			return 0x131;
 		}
 		// a similar check is needed for the small i in allcaps fonts. Here we cannot simply remap to an existing character, so the small dotted i must be placed at code point 0080.
-		if (code == 'i' && LastChar >= 0x80 && Chars[0x80 - FirstChar].OriginalPic != nullptr)
+		if (code == 'i' && LastChar >= 0x80 && HasChar(0x80 - FirstChar))
 		{
 			return 0x80;
 		}
 	}
 
 
-	if (code >= FirstChar && code <= LastChar && Chars[code - FirstChar].OriginalPic != nullptr)
+	if (code >= FirstChar && code <= LastChar && HasChar(code - FirstChar))
 	{
 		return code;
 	}
@@ -1391,7 +1393,7 @@ int FFont::GetCharCode(int code, bool needpic) const
 		if (myislower(code))
 		{
 			code = upperforlower[code];
-			if (code >= FirstChar && code <= LastChar && Chars[code - FirstChar].OriginalPic != nullptr)
+			if (code >= FirstChar && code <= LastChar && HasChar(code - FirstChar))
 			{
 				return code;
 			}
@@ -1400,7 +1402,7 @@ int FFont::GetCharCode(int code, bool needpic) const
 		while ((newcode = stripaccent(code)) != code)
 		{
 			code = newcode;
-			if (code >= FirstChar && code <= LastChar && Chars[code - FirstChar].OriginalPic != nullptr)
+			if (code >= FirstChar && code <= LastChar && HasChar(code - FirstChar))
 			{
 				return code;
 			}
@@ -1414,7 +1416,7 @@ int FFont::GetCharCode(int code, bool needpic) const
 		while ((newcode = stripaccent(code)) != code)
 		{
 			code = newcode;
-			if (code >= FirstChar && code <= LastChar && Chars[code - FirstChar].OriginalPic != nullptr)
+			if (code >= FirstChar && code <= LastChar && HasChar(code - FirstChar))
 			{
 				return code;
 			}
@@ -1432,7 +1434,7 @@ int FFont::GetCharCode(int code, bool needpic) const
 		while ((newcode = stripaccent(code)) != code)
 		{
 			code = newcode;
-			if (code >= FirstChar && code <= LastChar && Chars[code - FirstChar].OriginalPic != nullptr)
+			if (code >= FirstChar && code <= LastChar && HasChar(code - FirstChar))
 			{
 				return code;
 			}
@@ -1466,9 +1468,34 @@ FGameTexture *FFont::GetChar (int code, int translation, int *const width) const
 	}
 	if (code < 0) return nullptr;
 
-
+	MakeGlyph(code);
+	if (Chars[code].OriginalPic == nullptr) return nullptr;
 	assert(Chars[code].OriginalPic->GetUseType() == ETextureType::FontChar);
 	return Chars[code].OriginalPic;
+}
+
+//==========================================================================
+//
+// FFont :: MakeGlyph / MakeAllGlyphs (see LazyGlyphs)
+//
+//==========================================================================
+
+void FFont::MakeGlyph(int index) const
+{
+	if ((unsigned)index >= LazyGlyphs.size() || LazyGlyphs[index] == 0) return;
+	FFont *self = const_cast<FFont *>(this);
+	self->LazyGlyphs[index] = 0;
+	FGameTexture *pic = LazyGlyphMaker ? LazyGlyphMaker(index) : nullptr;
+	if (pic != nullptr)
+	{
+		self->Chars[index].OriginalPic = pic;
+		TexMan.AddGameTexture(pic);
+	}
+}
+
+void FFont::MakeAllGlyphs() const
+{
+	for (size_t i = 0; i < LazyGlyphs.size(); i++) MakeGlyph((int)i);
 }
 
 
@@ -1487,6 +1514,7 @@ FFont::CharData FFont::GetChar(int code, int translation) const
 
 	if (code >= 0) {
 		code -= FirstChar;
+		MakeGlyph(code);
 		return Chars[code];
 	} else return data;
 }
@@ -1772,6 +1800,7 @@ int FFont::GetMaxAscender(const uint8_t* string) const
 
 void FFont::LoadTranslations()
 {
+	MakeAllGlyphs();
 	unsigned int count = min<unsigned>(Chars.Size(), LastChar - FirstChar + 1);
 
 	if (count == 0) return;
@@ -1913,6 +1942,7 @@ FFont *FFont::GetDynamicFontFallbackForChar32(char32_t srcChar) const
 
 void FFont::FixXMoves()
 {
+	MakeAllGlyphs();
 	if (FirstChar < 'a' && LastChar >= 'z')
 	{
 		MixedCase = true;
@@ -1964,5 +1994,6 @@ void FFont::FixXMoves()
 
 void FFont::ClearOffsets()
 {
+	MakeAllGlyphs();
 	for (auto& c : Chars) if (c.OriginalPic) c.OriginalPic->SetOffsets(0, 0);
 }

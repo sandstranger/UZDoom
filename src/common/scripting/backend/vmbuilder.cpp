@@ -28,6 +28,9 @@
 #include "c_cvars.h"
 #include "jit.h"
 #include "filesystem.h"
+#include "printf.h"
+#include "selaco.h"
+#include <chrono>
 
 CVAR(Bool, strictdecorate, false, CVAR_GLOBALCONFIG | CVAR_ARCHIVE)
 CVAR(Bool, warningstoerrors, false, CVAR_GLOBALCONFIG | CVAR_ARCHIVE)
@@ -857,6 +860,12 @@ void FFunctionBuildList::Build()
 {
 	VMDisassemblyDumper disasmdump(VMDisassemblyDumper::Overwrite);
 
+	// (Selaco mode: the steps timed in the log)
+	auto ms = []() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
+	double resolveMs = 0, emitMs = 0, jitMs = 0;
+	unsigned built = 0;
+	const double tStart = ms();
+
 	for (auto &item : mItems)
 	{
 		// [Player701] Do not emit code for abstract functions
@@ -883,7 +892,10 @@ void FFunctionBuildList::Build()
 		}
 
 		FScriptPosition::StrictErrors = !item.FromDecorate || strictdecorate;
+		const double tResolve = ms();
 		item.Code = item.Code->Resolve(ctx);
+		resolveMs += ms() - tResolve;
+		built++;
 		// If we need extra space, load the frame pointer into a register so that we do not have to call the wasteful LFP instruction more than once.
 		if (item.Function->ExtraSpace > 0)
 		{
@@ -930,11 +942,13 @@ void FFunctionBuildList::Build()
 			// Emit code
 			try
 			{
+				const double tEmit = ms();
 				sfunc->SourceFileName = item.Code->ScriptPosition.FileName.GetChars();	// remember the file name for printing error messages if something goes wrong in the VM.
 				buildit.BeginStatement(item.Code);
 				item.Code->Emit(&buildit);
 				buildit.EndStatement();
 				buildit.MakeFunction(sfunc);
+				emitMs += ms() - tEmit;
 				sfunc->NumArgs = 0;
 				// NumArgs for the VMFunction must be the amount of stack elements, which can differ from the amount of logical function arguments if vectors are in the list.
 				// For the VM a vector is 2 or 3 args, depending on size.
@@ -961,7 +975,9 @@ void FFunctionBuildList::Build()
 				#if HAVE_VM_JIT
 					if(vm_jit && vm_jit_aot)
 					{
+						const double tJit = ms();
 						sfunc->JitCompile();
+						jitMs += ms() - tJit;
 					}
 				#endif
 			}
@@ -976,6 +992,9 @@ void FFunctionBuildList::Build()
 	}
 	VMFunction::CreateRegUseInfo();
 	FScriptPosition::StrictErrors = strictdecorate;
+	if (g_SelacoMode)
+		Printf(TEXTCOLOR_GOLD "    function bodies: %u, resolve %.0f ms, code %.0f ms, JIT %.0f ms, the rest %.0f ms\n",
+			built, resolveMs, emitMs, jitMs, ms() - tStart - resolveMs - emitMs - jitMs);
 
 	if (FScriptPosition::ErrorCounter == 0)
 	{

@@ -42,6 +42,7 @@
 #include "engineerrors.h"
 #include "selaco.h"
 #include <set>
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <string>
@@ -394,6 +395,199 @@ namespace
 		if (!ok) remove(tmp.GetChars());
 		return ok;
 	}
+}
+
+//==========================================================================
+//
+// Image header cache
+//
+// The images made from lumps after the lump scans, until the end of the startup (Selaco: the ~11400
+// brightmaps/auto/ images AddAutoMaterials finds, font characters, model skins), read the start of an archive
+// entry each, as the scan did. For a PNG or DDS image those first bytes are kept per load order
+// (ResourceFilesKey) in <cache>/imageheaders, and the next start makes the same image from them: GetImage asks
+// HeaderCacheLookup before it opens the lump. Each image is checked when it is recorded: the one made from the
+// bytes alone must be the same (ScanCacheSame). The file is written when this start read images it did not
+// have. One cache file; r_texscancache turns it off with the scan cache.
+//
+//==========================================================================
+
+namespace
+{
+	constexpr uint32_t HeaderCacheMagic = 0x48495A55;	// "UZIH"
+	constexpr uint32_t HeaderCacheVersion = 1;
+
+	struct HeaderCacheEntry
+	{
+		uint8_t type = 0;	// FImageSource::ScanCacheType
+		std::vector<uint8_t> header;
+	};
+
+	struct HeaderCacheState
+	{
+		bool active = false;
+		int lumpLimit = 0;		// (the lumps of the loaded resource files, not ones added later)
+		FString path;
+		std::unordered_map<int, HeaderCacheEntry> entries;	// the file's, and the ones recorded this start
+		unsigned inFile = 0, used = 0, recorded = 0, differed = 0;
+	} HeaderCache;
+
+	bool LoadHeaderCache(const FString &path, int lumpLimit, std::unordered_map<int, HeaderCacheEntry> &out)
+	{
+		FILE *f = fopen(path.GetChars(), "rb");
+		if (f == nullptr) return false;
+		std::vector<uint8_t> data;
+		if (fseek(f, 0, SEEK_END) == 0)
+		{
+			const long size = ftell(f);
+			if (size > 0 && fseek(f, 0, SEEK_SET) == 0)
+			{
+				data.resize((size_t)size);
+				if (fread(data.data(), 1, data.size(), f) != data.size()) data.clear();
+			}
+		}
+		fclose(f);
+
+		size_t pos = 0;
+		auto get = [&](void *dst, size_t n)
+		{
+			if (n > data.size() - pos) return false;
+			memcpy(dst, data.data() + pos, n);
+			pos += n;
+			return true;
+		};
+		uint32_t magic = 0, version = 0, count = 0;
+		if (!get(&magic, 4) || !get(&version, 4) || !get(&count, 4) || magic != HeaderCacheMagic || version != HeaderCacheVersion) return false;
+		if (count > (uint32_t)lumpLimit) return false;
+		for (uint32_t i = 0; i < count; i++)
+		{
+			int32_t lump = -1;
+			uint32_t len = 0;
+			HeaderCacheEntry e;
+			if (!get(&lump, 4) || !get(&e.type, 1) || !get(&len, 4)) return false;
+			if (lump < 0 || lump >= lumpLimit || (e.type != 1 && e.type != 2) || len == 0 || len > ScanCacheMaxHeader) return false;
+			e.header.resize(len);
+			if (!get(e.header.data(), len)) return false;
+			out[lump] = std::move(e);
+		}
+		return pos == data.size();
+	}
+
+	bool WriteHeaderCache(const FString &path, const std::unordered_map<int, HeaderCacheEntry> &entries)
+	{
+		std::vector<int> lumps;
+		lumps.reserve(entries.size());
+		for (auto &e : entries) lumps.push_back(e.first);
+		std::sort(lumps.begin(), lumps.end());
+
+		std::vector<uint8_t> data;
+		auto put = [&](const void *src, size_t n) { data.insert(data.end(), (const uint8_t *)src, (const uint8_t *)src + n); };
+		const uint32_t magic = HeaderCacheMagic, version = HeaderCacheVersion, count = (uint32_t)lumps.size();
+		put(&magic, 4);
+		put(&version, 4);
+		put(&count, 4);
+		for (int lump : lumps)
+		{
+			const HeaderCacheEntry &e = entries.at(lump);
+			const int32_t l = lump;
+			const uint32_t len = (uint32_t)e.header.size();
+			put(&l, 4);
+			put(&e.type, 1);
+			put(&len, 4);
+			put(e.header.data(), len);
+		}
+
+		// One cache: the files of other load orders go
+		const std::filesystem::path file(path.GetChars());
+		std::error_code ec;
+		std::filesystem::create_directories(file.parent_path(), ec);
+		for (std::filesystem::directory_iterator it(file.parent_path(), ec), end; !ec && it != end; it.increment(ec))
+		{
+			if (it->path().filename() != file.filename())
+			{
+				std::error_code ec2;
+				std::filesystem::remove(it->path(), ec2);
+			}
+		}
+		const FString tmp = path + ".tmp";
+		FILE *f = fopen(tmp.GetChars(), "wb");
+		if (f == nullptr) return false;
+		bool ok = fwrite(data.data(), 1, data.size(), f) == data.size();
+		ok = fclose(f) == 0 && ok;
+		if (ok)
+		{
+			remove(path.GetChars());
+			ok = rename(tmp.GetChars(), path.GetChars()) == 0;
+		}
+		if (!ok) remove(tmp.GetChars());
+		return ok;
+	}
+
+	// (FImageSource::HeaderCacheLookup)
+	FImageSource *HeaderCacheMake(int lumpnum)
+	{
+		if (lumpnum < 0 || lumpnum >= HeaderCache.lumpLimit) return nullptr;
+		auto it = HeaderCache.entries.find(lumpnum);
+		if (it == HeaderCache.entries.end()) return nullptr;
+		FImageSource *image = FImageSource::MakeFromScanCache(lumpnum, it->second.type, it->second.header.data(), it->second.header.size());
+		if (image != nullptr) HeaderCache.used++;
+		else HeaderCache.entries.erase(it);	// (made from the lump and recorded again)
+		return image;
+	}
+
+	// (FImageSource::ScanCaptureHook: an image GetImage made from its lump)
+	void HeaderCacheRecord(FImageSource *image, FileReader &data, int lumpnum)
+	{
+		if (lumpnum < 0 || lumpnum >= HeaderCache.lumpLimit) return;
+		const int type = image->ScanCacheType();
+		const size_t bytes = type != 0 ? image->ScanCacheHeaderBytes() : 0;
+		if (bytes == 0 || bytes > ScanCacheMaxHeader || (ptrdiff_t)bytes > data.GetLength()) return;
+		HeaderCacheEntry e;
+		e.type = (uint8_t)type;
+		e.header.resize(bytes);
+		if (data.Seek(0, FileReader::SeekSet) != 0 || data.Read(e.header.data(), (ptrdiff_t)bytes) != (ptrdiff_t)bytes)
+		{
+			// (a reader that cannot go back: the lump again)
+			auto reader = fileSystem.OpenFileReader(lumpnum);
+			if (!reader.isOpen() || reader.Read(e.header.data(), (ptrdiff_t)bytes) != (ptrdiff_t)bytes) return;
+		}
+		// The check: the same image from the bytes alone (an image from the image arena, kept: only when recorded)
+		FImageSource *copy = FImageSource::MakeFromScanCache(lumpnum, type, e.header.data(), bytes);
+		if (copy == nullptr || !image->ScanCacheSame(copy))
+		{
+			HeaderCache.differed++;
+			return;
+		}
+		HeaderCache.entries[lumpnum] = std::move(e);
+		HeaderCache.recorded++;
+	}
+}
+
+void BeginImageHeaderCache()
+{
+	EndImageHeaderCache();
+	HeaderCache = HeaderCacheState();
+	if (!r_texscancache) return;
+	for (int i = 0; i < fileSystem.GetNumWads(); i++)
+		HeaderCache.lumpLimit = std::max(HeaderCache.lumpLimit, fileSystem.GetLastEntry(i) + 1);
+	HeaderCache.path = M_GetCachePath(true) + "/imageheaders/" + ResourceFilesKey(HeaderCacheVersion) + ".bin";
+	if (!LoadHeaderCache(HeaderCache.path, HeaderCache.lumpLimit, HeaderCache.entries))
+		HeaderCache.entries.clear();
+	HeaderCache.inFile = (unsigned)HeaderCache.entries.size();
+	HeaderCache.active = true;
+	FImageSource::HeaderCacheLookup = HeaderCacheMake;
+	FImageSource::ScanCaptureHook = HeaderCacheRecord;
+}
+
+void EndImageHeaderCache()
+{
+	if (!HeaderCache.active) return;
+	FImageSource::HeaderCacheLookup = nullptr;
+	if (FImageSource::ScanCaptureHook == HeaderCacheRecord) FImageSource::ScanCaptureHook = nullptr;
+	const char *state = HeaderCache.recorded == 0 ? (HeaderCache.inFile > 0 ? "used" : "empty") : WriteHeaderCache(HeaderCache.path, HeaderCache.entries) ? "written" : "not written";
+	if (g_SelacoMode || HeaderCache.differed > 0)
+		Printf(TEXTCOLOR_GOLD "  image header cache %s: %u images made from cached headers, %u read from their lumps and recorded, %u differed (made from their lumps), %u in the file\n",
+			state, HeaderCache.used, HeaderCache.recorded, HeaderCache.differed, HeaderCache.inFile);
+	HeaderCache = HeaderCacheState();	// (the memory goes)
 }
 
 // Auto-scale flats with dimensions 128x128 and 256x256 (CreateTexture, the scan cache)
@@ -2204,6 +2398,8 @@ void FTextureManager::AddTextures(void (*progressFunc_)(), void (*checkForHacks)
 	{
 		AddTexturesForWad(i, build);
 	}
+	// (the images made from lumps from here to the end of the startup: auto materials, fonts, model skins)
+	BeginImageHeaderCache();
 	const double tResolve = TexIndexMs();
 	build.ResolveAllPatches();
 	if (g_SelacoMode) Printf(TEXTCOLOR_GOLD"  ResolveAllPatches %.0f ms\n", TexIndexMs() - tResolve);
