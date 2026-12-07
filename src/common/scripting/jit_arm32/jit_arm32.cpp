@@ -21,12 +21,20 @@
 ** (PARAM / CALL / RESULT, the frame's string registers and extra space).
 **
 ** The frequent instructions are compiled: constants and moves, the loads and stores (with their null checks),
-** integer, float and vector arithmetic, comparisons and jumps, PARAM and RET. Every other instruction runs through
-** the interpreter's own code, one instruction at a time (JitArm32Step, vmexec.cpp: the interpreter compiled once
-** more with NEXTOP returning), on the JIT function's frame. That includes the calls, the string instructions and the
-** rare paths of compiled instructions (a null pointer, an index out of bounds: the interpreter's code then throws
-** the exception it would throw anyway). A branch the JIT leaves to the interpreter tells where it went through
-** f->PC.
+** integer, float and vector arithmetic, comparisons and jumps, PARAM, VTBL, CALL / CALL_K and RET. Every other
+** instruction runs through the interpreter's own code, one instruction at a time (JitArm32Step, vmexec.cpp: the
+** interpreter compiled once more with NEXTOP returning), on the JIT function's frame. That includes the string
+** instructions and the rare paths of compiled instructions (a null pointer, an index out of bounds: the
+** interpreter's code then throws the exception it would throw anyway). A branch the JIT leaves to the interpreter
+** tells where it went through f->PC.
+**
+** Calls: a native function with a direct entry (DirectNativeCall) is called straight from JIT code, its arguments
+** laid out by the AAPCS rules armeabi-v7a uses (softfp: a double in an even pair of core registers or in an 8 byte
+** aligned stack slot) in a block of the JIT frame's locals, which one of a few C++ wrappers passes on; the first
+** result comes back in registers, the others through pointers after the arguments, like the arm64 JIT does it. Every
+** other call (script functions, natives without a direct entry, argument lists the layout does not take) goes
+** through VMFunction::JitCall (JitArm32CallVM), which needs no interpreter in between when the callee is compiled
+** too.
 **
 ** As in the arm64 JIT, C++ exceptions never unwind through JIT frames (an unwinder cannot step over JIT code:
 ** ARM EHABI has no way to register it): everything JIT code calls catches them, keeps them aside and returns -1,
@@ -56,7 +64,12 @@ extern int VMCalls[10];
 
 // vmexec.cpp: the interpreter, one instruction at a time, and SetReturn
 int JitArm32Step(VMFrame *f, const VMOP *pc, VMReturn *ret, int numret);
+int JitArm32CallVM(VMFrame *f, const VMOP *pc, VMFunction *call);
 void JitArm32SetReturn(VMFrame *f, VMReturn *ret, int regtype, int regnum);
+
+#if defined(__ARM_PCS_VFP)
+#error "jit_arm32 passes doubles to natives in core registers (softfp, armeabi-v7a)"
+#endif
 
 static_assert(sizeof(void *) == 4, "jit_arm32 is the JIT for 32-bit ARM");
 static_assert(sizeof(VMValue) == 8, "PARAM writes 8 byte parameter slots");
@@ -150,6 +163,107 @@ static int JitArm32CastF2U(const double *b)
 static void JitArm32CastV42S(FString *a, const double *b)
 {
 	a->Format("(%.5f, %.5f, %.5f, %.5f)", b[0], b[1], b[2], b[3]);
+}
+
+/////////////////////////////////////////////////////////////////////////////
+// Direct native calls (VMNativeFunction::DirectNativeCall)
+//
+// JIT code lays the arguments out the way AAPCS (armeabi-v7a: softfp) passes them - 32-bit words in r0-r3, then on
+// the stack; a double in an even register pair or an 8 byte aligned stack slot, never split - and one of these
+// wrappers calls the target with 4 register words (+ the stack words when it needs them). A function only reads the
+// words its own parameters use; an int, pointer or double result comes back in r0 (r0:r1). The try/catch keeps
+// exceptions out of the JIT frame.
+
+enum { JitNativeStackWords = 48, JitNativeFewStackWords = 8 };
+
+struct JitArm32NativeArgs
+{
+	VMNativeFunction *func;
+	void *target;
+	uint32_t w[4 + JitNativeStackWords];
+	uint32_t ret[2];
+};
+
+typedef uint64_t (*JitNativeFunc4)(uint32_t, uint32_t, uint32_t, uint32_t);
+typedef uint64_t (*JitNativeFuncFew)(uint32_t, uint32_t, uint32_t, uint32_t,
+	uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
+typedef uint64_t (*JitNativeFuncStack)(uint32_t, uint32_t, uint32_t, uint32_t,
+	uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t,
+	uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t,
+	uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t,
+	uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
+static_assert(JitNativeStackWords == 48 && JitNativeFewStackWords == 8, "the wrappers pass 8 / 48 stack words");
+
+static int JitArm32NativeFailed(JitArm32NativeArgs *a)
+{
+	try
+	{
+		throw;
+	}
+	catch (CVMAbortException &err)
+	{
+		// (as the interpreter's CALL)
+		err.MaybePrintMessage();
+		err.stacktrace.AppendFormat("Called from %s\n", a->func->PrintableName);
+		JitStashException();
+	}
+	catch (...)
+	{
+		JitStashException();
+	}
+	return -1;
+}
+
+static int JitArm32CallNative4(JitArm32NativeArgs *a)
+{
+	try
+	{
+		const uint64_t r = reinterpret_cast<JitNativeFunc4>(a->target)(a->w[0], a->w[1], a->w[2], a->w[3]);
+		a->ret[0] = (uint32_t)r;
+		a->ret[1] = (uint32_t)(r >> 32);
+		return 0;
+	}
+	catch (...)
+	{
+		return JitArm32NativeFailed(a);
+	}
+}
+
+static int JitArm32CallNativeFew(JitArm32NativeArgs *a)
+{
+	try
+	{
+		const uint32_t *w = a->w;
+		const uint64_t r = reinterpret_cast<JitNativeFuncFew>(a->target)(w[0], w[1], w[2], w[3],
+			w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11]);
+		a->ret[0] = (uint32_t)r;
+		a->ret[1] = (uint32_t)(r >> 32);
+		return 0;
+	}
+	catch (...)
+	{
+		return JitArm32NativeFailed(a);
+	}
+}
+
+static int JitArm32CallNativeStack(JitArm32NativeArgs *a)
+{
+	try
+	{
+		const uint32_t *w = a->w;
+		const uint64_t r = reinterpret_cast<JitNativeFuncStack>(a->target)(w[0], w[1], w[2], w[3],
+			w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11], w[12], w[13], w[14], w[15],
+			w[16], w[17], w[18], w[19], w[20], w[21], w[22], w[23], w[24], w[25], w[26], w[27],
+			w[28], w[29], w[30], w[31], w[32], w[33], w[34], w[35], w[36], w[37], w[38], w[39],
+			w[40], w[41], w[42], w[43], w[44], w[45], w[46], w[47], w[48], w[49], w[50], w[51]);
+		a->ret[0] = (uint32_t)r;
+		a->ret[1] = (uint32_t)(r >> 32);
+		return 0;
+	}
+	catch (...)
+	{
+		return JitArm32NativeFailed(a);
+	}
 }
 
 /////////////////////////////////////////////////////////////////////////////
@@ -327,7 +441,7 @@ private:
 
 	void JumpTo(struct sljit_jump *jump, int target) { if (jump) pending.push_back({ jump, target, current }); else Fail("no jump", current); }
 	void Error(struct sljit_jump *jump) { if (jump) errorJumps.push_back(jump); else Fail("no jump", current); }
-	// (throwReason < 0: the interpreter runs the instruction - and throws; else this VM abort is thrown)
+	// (throwReason -1: the interpreter runs the instruction - and throws; -2: the error exit; else this VM abort)
 	SlowPath &NewSlowPath(int op, int resume, int throwReason = -1) { slowPaths.push_back({ {}, op, resume, throwReason }); return slowPaths.back(); }
 	void Slow(SlowPath &path, struct sljit_jump *jump) { if (jump) path.from.push_back(jump); else Fail("no jump", current); }
 
@@ -336,6 +450,15 @@ private:
 	void EmitThrow(int i, int reason);
 	void EmitInstruction(int i, int &next);
 
+	// The PARAM / PARAMI instructions since the last call: the types of a direct native call's arguments
+	std::vector<const VMOP *> paramOps;
+	enum { LocalTemp = 0, LocalNative = 16, LocalSize = LocalNative + (int)sizeof(JitArm32NativeArgs) };
+
+	struct NativeArg { int kind; int word; int slot; };	// kind 0: 32 bits, 1: double; word: in JitArm32NativeArgs::w; slot: the parameter slot
+	bool LayOutNativeCall(int i, VMNativeFunction *target, std::vector<NativeArg> &args, std::vector<int> &retWords, int &stackWords);
+	void EmitNativeCall(int i, VMNativeFunction *target);
+	void EmitVMCall(int i);
+	void EmitVtbl(int i);
 	void EmitLoad(int i, bool regOffset);
 	void EmitStore(int i, bool regOffset);
 	void EmitParam(int i);
@@ -666,6 +789,188 @@ void JitArm32Compiler::EmitRet(int i)
 		EmitReturnCount(retnum);
 }
 
+// VTBL: reg.a[a] = the virtual function C of the class of object B. A null object: X_READ_NIL; a class without
+// virtuals: the interpreter's error.
+void JitArm32Compiler::EmitVtbl(int i)
+{
+	const VMOP *pc = &code[i];
+	sljit_emit_op1(cc, SLJIT_MOV, REG(SLJIT_R0), REGA(B));
+	auto &nullObject = NewSlowPath(i, i + 1, X_READ_NIL);
+	Slow(nullObject, sljit_emit_cmp(cc, SLJIT_EQUAL, REG(SLJIT_R0), IMM(0)));
+	sljit_emit_op1(cc, SLJIT_MOV, REG(SLJIT_R1), MEMB(SLJIT_R0, myoffsetof(DObject, Class)));
+	sljit_emit_op1(cc, SLJIT_MOV, REG(SLJIT_R2), MEMB(SLJIT_R1, myoffsetof(PClass, Virtuals) + myoffsetof(FArray, Count)));
+	auto &noVirtuals = NewSlowPath(i, i + 1);
+	Slow(noVirtuals, sljit_emit_cmp(cc, SLJIT_EQUAL, REG(SLJIT_R2), IMM(0)));
+	sljit_emit_op1(cc, SLJIT_MOV, REG(SLJIT_R2), MEMB(SLJIT_R1, myoffsetof(PClass, Virtuals) + myoffsetof(FArray, Array)));
+	sljit_emit_op1(cc, SLJIT_MOV, REG(SLJIT_R2), MEMB(SLJIT_R2, C * (int)sizeof(void *)));
+	sljit_emit_op1(cc, SLJIT_MOV, REGA(A), REG(SLJIT_R2));
+}
+
+// CALL / CALL_K through the callee's JitCall (vmexec.cpp: JitArm32CallVM)
+void JitArm32Compiler::EmitVMCall(int i)
+{
+	const VMOP *pc = &code[i];
+	sljit_emit_op1(cc, SLJIT_MOV, REG(SLJIT_R0), REG(SLJIT_S0));
+	sljit_emit_op1(cc, SLJIT_MOV, REG(SLJIT_R1), IMM(pc));
+	if (pc->op == OP_CALL_K)
+		sljit_emit_op1(cc, SLJIT_MOV, REG(SLJIT_R2), IMM(konsta[A].v));
+	else
+		sljit_emit_op1(cc, SLJIT_MOV, REG(SLJIT_R2), REGA(A));
+	sljit_emit_icall(cc, SLJIT_CALL, SLJIT_ARGS3(W, P, P, P), IMM(SLJIT_FUNC_ADDR(JitArm32CallVM)));
+	Error(sljit_emit_cmp(cc, SLJIT_NOT_EQUAL, REG(SLJIT_R0), IMM(0)));
+}
+
+// The AAPCS layout of a direct native call: what the x86-64 and arm64 JITs pass (no REGT_ADDROF of an int, pointer or
+// float register; strings as FString *, vectors as their doubles), the results after the first one (or all of them
+// when the first is no int, double or pointer) as pointers after the parameters. False: through JitCall instead.
+bool JitArm32Compiler::LayOutNativeCall(int i, VMNativeFunction *target, std::vector<NativeArg> &args, std::vector<int> &retWords, int &stackWords)
+{
+	const VMOP *pc = &code[i];
+	int ncrn = 0, nsaa = 0;
+	auto word32 = [&]() -> int
+	{
+		if (ncrn < 4) return ncrn++;
+		return 4 + nsaa++;
+	};
+	auto word64 = [&]() -> int
+	{
+		ncrn = (ncrn + 1) & ~1;
+		if (ncrn <= 2) { int w = ncrn; ncrn += 2; return w; }
+		ncrn = 4;
+		nsaa = (nsaa + 1) & ~1;
+		int w = 4 + nsaa;
+		nsaa += 2;
+		return w;
+	};
+
+	int slots = 0;
+	for (const VMOP *op : paramOps)
+	{
+		if (op->op == OP_PARAMI) { args.push_back({ 0, word32(), slots }); slots++; continue; }
+		switch (op->a)
+		{
+		case REGT_NIL: case REGT_INT: case REGT_INT | REGT_KONST: case REGT_STRING: case REGT_STRING | REGT_ADDROF:
+		case REGT_STRING | REGT_KONST: case REGT_POINTER: case REGT_POINTER | REGT_KONST:
+			args.push_back({ 0, word32(), slots });
+			slots++;
+			break;
+		case REGT_FLOAT: case REGT_FLOAT | REGT_KONST:
+			args.push_back({ 1, word64(), slots });
+			slots++;
+			break;
+		case REGT_FLOAT | REGT_MULTIREG2: case REGT_FLOAT | REGT_MULTIREG3: case REGT_FLOAT | REGT_MULTIREG4:
+		{
+			const int n = (op->a & REGT_MULTIREG2) ? 2 : (op->a & REGT_MULTIREG3) ? 3 : 4;
+			for (int k = 0; k < n; k++)
+				args.push_back({ 1, word64(), slots + k });
+			slots += n;
+			break;
+		}
+		default:
+			return false;
+		}
+	}
+	if (slots != B)
+		return false;	// (not the PARAMs of this call in a straight line)
+
+	const VMOP *retval = pc + 1;
+	for (int r = 0; r < C; r++)
+	{
+		if (i + 1 + r >= codeSize || retval[r].op != OP_RESULT || (retval[r].b & REGT_KONST))
+			return false;
+		const bool inRegister = r == 0 && (retval[r].b == REGT_INT || retval[r].b == REGT_FLOAT || retval[r].b == REGT_POINTER);
+		retWords.push_back(inRegister ? -1 : word32());
+	}
+	stackWords = nsaa;
+	return nsaa <= JitNativeStackWords;
+}
+
+void JitArm32Compiler::EmitNativeCall(int i, VMNativeFunction *target)
+{
+	const VMOP *pc = &code[i];
+	std::vector<NativeArg> args;
+	std::vector<int> retWords;
+	int stackWords = 0;
+	if (!LayOutNativeCall(i, target, args, retWords, stackWords))
+	{
+		EmitVMCall(i);
+		return;
+	}
+
+	// R1 = the first parameter slot (frame + (NumParam - B) * 8 + offParam); NumParam -= B
+	const sljit_sw offNumParam = myoffsetof(VMFrame, NumParam);
+	sljit_emit_op1(cc, SLJIT_MOV_U16, REG(SLJIT_R0), MEMB(SLJIT_S0, offNumParam));
+	sljit_emit_op2(cc, SLJIT_SUB, REG(SLJIT_R0), REG(SLJIT_R0), IMM(B));
+	sljit_emit_op1(cc, SLJIT_MOV_U16, MEMB(SLJIT_S0, offNumParam), REG(SLJIT_R0));
+	sljit_emit_op2(cc, SLJIT_SHL, REG(SLJIT_R1), REG(SLJIT_R0), IMM(3));
+	sljit_emit_op2(cc, SLJIT_ADD, REG(SLJIT_R1), REG(SLJIT_R1), REG(SLJIT_S0));
+	const sljit_sw slot0 = offParam;
+
+	// A method: self (the first parameter) must not be null, as in the x86-64 and arm64 JITs
+	if (target->ImplicitArgs > 0)
+	{
+		sljit_emit_op1(cc, SLJIT_MOV, REG(SLJIT_R2), MEMB(SLJIT_R1, slot0));
+		auto &nullSelf = NewSlowPath(i, i + 1, X_READ_NIL);
+		Slow(nullSelf, sljit_emit_cmp(cc, SLJIT_EQUAL, REG(SLJIT_R2), IMM(0)));
+	}
+
+	const sljit_sw block = LocalNative;
+	auto wordAt = [&](int w) { return (sljit_sw)(block + (int)myoffsetof(JitArm32NativeArgs, w) + 4 * w); };
+	sljit_emit_op1(cc, SLJIT_MOV, LOCAL(block + myoffsetof(JitArm32NativeArgs, func)), IMM(target));
+	sljit_emit_op1(cc, SLJIT_MOV, LOCAL(block + myoffsetof(JitArm32NativeArgs, target)), IMM(target->DirectNativeCall));
+
+	// The arguments from their parameter slots (PARAM wrote them: the int, the pointer, FString *, the double)
+	for (auto &arg : args)
+	{
+		const sljit_sw from = slot0 + 8 * arg.slot;
+		sljit_emit_op1(cc, SLJIT_MOV, REG(SLJIT_R2), MEMB(SLJIT_R1, from));
+		sljit_emit_op1(cc, SLJIT_MOV, LOCAL(wordAt(arg.word)), REG(SLJIT_R2));
+		if (arg.kind == 1)
+		{
+			sljit_emit_op1(cc, SLJIT_MOV, REG(SLJIT_R2), MEMB(SLJIT_R1, from + 4));
+			sljit_emit_op1(cc, SLJIT_MOV, LOCAL(wordAt(arg.word + 1)), REG(SLJIT_R2));
+		}
+	}
+
+	// The results after the first: pointers to their registers
+	const VMOP *retval = pc + 1;
+	auto regAddress = [&](int type, int regnum) -> sljit_sw
+	{
+		switch (type & REGT_TYPE)
+		{
+		case REGT_INT:		return offD + 4 * regnum;
+		case REGT_FLOAT:	return offF + 8 * regnum;
+		case REGT_STRING:	return offS + (int)sizeof(FString) * regnum;
+		default:			return offA + 4 * regnum;
+		}
+	};
+	for (int r = 0; r < C; r++)
+	{
+		if (retWords[r] < 0) continue;
+		sljit_emit_op2(cc, SLJIT_ADD, REG(SLJIT_R2), REG(SLJIT_S0), IMM(regAddress(retval[r].b, retval[r].c)));
+		sljit_emit_op1(cc, SLJIT_MOV, LOCAL(wordAt(retWords[r])), REG(SLJIT_R2));
+	}
+
+	sljit_get_local_base(cc, REG(SLJIT_R0), block);	// (SP is no operand of arithmetic in sljit)
+	sljit_emit_icall(cc, SLJIT_CALL, SLJIT_ARGS1(W, P),
+		IMM(stackWords == 0 ? SLJIT_FUNC_ADDR(JitArm32CallNative4) :
+			stackWords <= JitNativeFewStackWords ? SLJIT_FUNC_ADDR(JitArm32CallNativeFew) : SLJIT_FUNC_ADDR(JitArm32CallNativeStack)));
+	auto &failed = NewSlowPath(i, i + 1, -2);	// (-2: only the error exit, f->PC set first)
+	Slow(failed, sljit_emit_cmp(cc, SLJIT_NOT_EQUAL, REG(SLJIT_R0), IMM(0)));
+
+	// The first result from r0 (r0:r1)
+	if (C > 0 && retWords[0] < 0)
+	{
+		const sljit_sw ret = block + myoffsetof(JitArm32NativeArgs, ret);
+		switch (retval[0].b)
+		{
+		case REGT_INT:		EmitCopyWords(REGD(retval[0].c), LOCAL(ret), 1); break;
+		case REGT_POINTER:	EmitCopyWords(REGA(retval[0].c), LOCAL(ret), 1); break;
+		case REGT_FLOAT:	EmitCopyWords(REGF(retval[0].c), LOCAL(ret), 2); break;
+		}
+	}
+}
+
 void JitArm32Compiler::EmitInstruction(int i, int &next)
 {
 	const VMOP *pc = &code[i];
@@ -826,15 +1131,31 @@ void JitArm32Compiler::EmitInstruction(int i, int &next)
 			EmitStep(i);	// (the interpreter's I_Error)
 		else
 			EmitParam(i);
+		paramOps.push_back(pc);
 		break;
 	case OP_PARAMI:
 		EmitParam(i);
+		paramOps.push_back(pc);
 		break;
 	case OP_CALL:
 	case OP_CALL_K:
-		// The interpreter's CALL (natives, script functions, their RESULTs); then past the RESULTs
-		EmitStep(i);
+	{
+		// A native with a direct entry: called with its own signature; else the callee's JitCall (as the
+		// interpreter's CALL, without its dispatch). Then past the RESULTs.
+		VMFunction *target = pc->op == OP_CALL_K ? static_cast<VMFunction *>(konsta[A].v) : nullptr;
+		VMNativeFunction *ntarget = target && (target->VarFlags & VARF_Native) ? static_cast<VMNativeFunction *>(target) : nullptr;
+		if (ntarget && ntarget->DirectNativeCall)
+			EmitNativeCall(i, ntarget);
+		else if (pc->op == OP_CALL_K && target == nullptr)
+			EmitStep(i);	// (the interpreter's crash: never generated)
+		else
+			EmitVMCall(i);
+		paramOps.clear();
 		next = i + 1 + C;
+		break;
+	}
+	case OP_VTBL:
+		EmitVtbl(i);
 		break;
 	case OP_RET:
 	case OP_RETI:
@@ -1131,8 +1452,8 @@ void *JitArm32Compiler::Compile()
 		return nullptr;
 
 	// int code(VMFrame *f, VMReturn *ret, int numret): f, ret, numret in S0, S1, S2; R0-R4 and FR0-FR4 scratch;
-	// 16 bytes of locals (float conversions)
-	sljit_emit_enter(cc, 0, SLJIT_ARGS3(W, P, P, W), 5 | SLJIT_ENTER_FLOAT(5), 3, 16);
+	// locals: float conversions, the argument block of direct native calls
+	sljit_emit_enter(cc, 0, SLJIT_ARGS3(W, P, P, W), 5 | SLJIT_ENTER_FLOAT(5), 3, LocalSize);
 
 	labels.assign(codeSize + 1, nullptr);
 	for (int i = 0; i < codeSize && !failed; )
@@ -1158,6 +1479,13 @@ void *JitArm32Compiler::Compile()
 		if (path.throwReason >= 0)
 		{
 			EmitThrow(path.op, path.throwReason);
+			continue;
+		}
+		if (path.throwReason == -2)
+		{
+			// a call that failed (its exception is kept): the line of the call, then the error exit
+			sljit_emit_op1(cc, SLJIT_MOV, MEMB(SLJIT_S0, myoffsetof(VMFrame, PC)), IMM(&code[path.op]));
+			Error(sljit_emit_jump(cc, SLJIT_JUMP));
 			continue;
 		}
 		EmitStep(path.op);

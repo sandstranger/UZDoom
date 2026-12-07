@@ -284,6 +284,24 @@ int JitArm32Step(VMFrame *f, const VMOP *pc, VMReturn *ret, int numret)
 	}
 }
 
+// CALL / CALL_K (pc) of the function call: its RESULTs filled in as the interpreter does, the callee through JitCall
+// (compiled code, JitCallNoThrow for the rest: never throws), the parameters taken off the frame
+int JitArm32CallVM(VMFrame *f, const VMOP *pc, VMFunction *call)
+{
+	const VMRegisters reg(f);
+	VMReturn returns[MAX_RETURNS];
+	const int b = pc->b, c = pc->c;
+	VMExec_Step::FillReturns(reg, f, returns, pc + 1, c);
+	const int result = call->JitCall(call, reg.param + f->NumParam - b, b, returns, c);
+	f->NumParam -= b;
+	if (result < 0)
+	{
+		f->PC = pc;	// (the line of the error)
+		return -1;
+	}
+	return 0;
+}
+
 void JitArm32SetReturn(VMFrame *f, VMReturn *ret, int regtype, int regnum)
 {
 	const VMRegisters reg(f);

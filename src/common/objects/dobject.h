@@ -339,6 +339,7 @@ protected:
 		friend T* Create(Args&&... args);
 
 	friend class JitCompiler;
+	friend class JitArm32Compiler;	// (jit_arm32: VTBL reads Class)
 
 private:
 	// This is intentionally left unserialized.
