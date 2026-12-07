@@ -42,6 +42,13 @@
 #include "engineerrors.h"
 #include "selaco.h"
 #include <set>
+#include <chrono>
+
+// (Selaco mode: the steps of the texture indexing timed in the log)
+static double TexIndexMs()
+{
+	return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 EXTERN_FARG(writetexturecache);	// (d_main.cpp)
 
 using namespace FileSys;
@@ -1434,7 +1441,10 @@ void FTextureManager::AddTexturesForWad(int wadnum, FMultipatchTextureBuilder& b
 	FirstTextureForFile.Push(firsttexture);
 
 	bool writeCache = Args->CheckParm(FArg_writetexturecache);
+	const double tStart = TexIndexMs();
 	bool defsLoaded = !writeCache && LoadTextureDefsForWad(wadnum) > 0;
+	const double tDefs = TexIndexMs();
+	int scanned = 0;
 
 	// Check if the wad has pre-defined textures
 	if (!defsLoaded) {
@@ -1525,6 +1535,7 @@ void FTextureManager::AddTexturesForWad(int wadnum, FMultipatchTextureBuilder& b
 
 			// Try to create a texture from this lump and add it.
 			// Unfortunately we have to look at everything that comes through here...
+			scanned++;
 			auto out = MakeGameTexture(CreateTextureFromLump(i), Name, skin ? ETextureType::SkinGraphic : ETextureType::MiscPatch);
 
 			if (out != NULL)
@@ -1538,16 +1549,25 @@ void FTextureManager::AddTexturesForWad(int wadnum, FMultipatchTextureBuilder& b
 		build.skipRedefines = true;
 	} // End check for predefined textures
 
+	const double tScan = TexIndexMs();
+
 	// Check for text based texture definitions
 	LoadTextureDefs(wadnum, "TEXTURES", build);
 	LoadTextureDefs(wadnum, "HIRESTEX", build);
+	const double tTextures = TexIndexMs();
 
 	// Seventh step: Check for hires replacements.
 	AddHiresTextures(wadnum);
+	const double tHires = TexIndexMs();
 
 	SortTexturesByType(firsttexture, Textures.Size());
 
-	if (g_SelacoMode) Printf(TEXTCOLOR_GOLD"Added %d textures for file %d\n", Textures.Size() - firsttexture, wadnum);
+	if (g_SelacoMode)
+	{
+		Printf(TEXTCOLOR_GOLD"Added %d textures for file %d\n", Textures.Size() - firsttexture, wadnum);
+		Printf(TEXTCOLOR_GOLD"  file %d: TEXTURDEF %s %.0f ms, lump scan %.0f ms (%d lumps probed), TEXTURES/HIRESTEX %.0f ms, hires %.0f ms, sort %.0f ms\n",
+			wadnum, defsLoaded ? "used" : "not used", tDefs - tStart, tScan - tDefs, scanned, tTextures - tScan, tHires - tTextures, TexIndexMs() - tHires);
+	}
 
 	if(!defsLoaded && writeCache) WriteCacheForWad(wadnum);
 }
@@ -1806,7 +1826,10 @@ void FTextureManager::AddTextures(void (*progressFunc_)(), void (*checkForHacks)
 	{
 		AddTexturesForWad(i, build);
 	}
+	const double tResolve = TexIndexMs();
 	build.ResolveAllPatches();
+	if (g_SelacoMode) Printf(TEXTCOLOR_GOLD"  ResolveAllPatches %.0f ms\n", TexIndexMs() - tResolve);
+	const double tRest = TexIndexMs();
 
 	// Add one marker so that the last WAD is easier to handle and treat
 	// custom textures as a completely separate block.
@@ -1840,6 +1863,7 @@ void FTextureManager::AddTextures(void (*progressFunc_)(), void (*checkForHacks)
 	}
 
 	texture_time.Unclock();
+	if (g_SelacoMode) Printf(TEXTCOLOR_GOLD"  palettes, sprite offsets, auto materials, localized %.0f ms\n", TexIndexMs() - tRest);
 	if (g_SelacoMode) Printf(TEXTCOLOR_GOLD"Texture Indexing: %.2fms\n", texture_time.TimeMS());
 }
 
