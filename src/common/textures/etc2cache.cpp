@@ -9,6 +9,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -21,8 +22,10 @@
 #include <system_error>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include "etc2cache.h"
+#include "filesystem.h"
 #include "bctranscode.h"
 #include "c_cvars.h"
 #include "i_specialpaths.h"
@@ -34,6 +37,7 @@ namespace
 	struct StatCounters
 	{
 		std::atomic<uint32_t> ramHits{ 0 }, diskHits{ 0 }, misses{ 0 }, transcodes{ 0 }, folderFiles{ 0 };
+		std::atomic<uint32_t> sourceHits{ 0 }, sourceMisses{ 0 }, sourcePuts{ 0 };
 		std::atomic<uint64_t> hashBytes{ 0 }, readBytes{ 0 }, hashNS{ 0 }, readNS{ 0 }, transcodeNS{ 0 }, folderNS{ 0 };
 	};
 	StatCounters &Counters = *new StatCounters;	// (never destroyed, like the state below)
@@ -81,6 +85,8 @@ namespace
 	};
 	static_assert(sizeof(EtcCacheHeader) == 24, "no padding in the header");
 	const uint32_t CacheVersion = 1;
+	// (a source record: "UZSR". Bump when what an upload by source makes changes in a way its key does not tell)
+	const uint32_t SourceVersion = 1;
 	const size_t MaxQueuedJobs = 64;
 	// (each queued write holds a copy of its texture: a level's worth of transcodes must not pile up in memory while
 	// the writer catches up - a 2048 x 2048 chain is 5.3 MB)
@@ -101,6 +107,7 @@ namespace
 	{
 		uint64_t hash;
 		std::vector<uint8_t> data;
+		bool record = false;	// a source record (its key in hash)
 	};
 
 	struct CacheState
@@ -130,6 +137,41 @@ namespace
 		return dir + "/" + name;
 	}
 
+	// (a folder of their own: the cache folder's walk and eviction see only the chains)
+	std::string SourcePath(const std::string &dir, uint64_t key)
+	{
+		char name[48];
+		snprintf(name, sizeof(name), "/source/%016llx.src", (unsigned long long)key);
+		return dir + name;
+	}
+
+	// The source records read or written in this run, the keys found to have none, the archives' size and time
+	struct SourceState
+	{
+		std::mutex mutex;
+		std::unordered_map<uint64_t, ETC2Cache::SourceRecord> records;
+		std::unordered_set<uint64_t> missing;
+		std::unordered_map<std::string, std::pair<int64_t, int64_t>> stamps;	// (-1: not a file)
+	};
+	SourceState &Src = *new SourceState;	// (never destroyed, like the state above)
+
+	bool SourceRecordValid(const ETC2Cache::SourceRecord &rec)
+	{
+		return rec.chainSize > 0 && rec.chainSize <= (uint64_t(256) << 20) && rec.w > 0 && rec.w <= 16384 && rec.h > 0 &&
+			rec.h <= 16384 && rec.levels > 0 && rec.levels <= 16 && rec.stateSize <= sizeof(rec.state);
+	}
+
+	uint64_t SourceHashBytes(uint64_t hash, const void *data, size_t size)
+	{
+		const uint8_t *p = (const uint8_t *)data;
+		for (size_t i = 0; i < size; i++)
+		{
+			hash ^= p[i];
+			hash *= 1099511628211ULL;
+		}
+		return hash;
+	}
+
 	// The folder, created, and the size of its files; unfinished writes of an earlier run removed (diskMutex held)
 	void StartDisk()
 	{
@@ -144,6 +186,7 @@ namespace
 			S.dir = (M_GetCachePath(true) + "/etc2cache").GetChars();
 		std::error_code ec;
 		fs::create_directories(S.dir, ec);
+		fs::create_directories(S.dir + "/source", ec);
 		S.diskBytes = 0;
 		for (fs::directory_iterator it(S.dir, ec), end; !ec && it != end; it.increment(ec))
 		{
@@ -204,8 +247,8 @@ namespace
 		FILE *f = fopen(tmp.c_str(), "wb");
 		if (f == nullptr) return;
 		EtcCacheHeader h;
-		memcpy(h.magic, "UZE2", 4);
-		h.version = CacheVersion;
+		memcpy(h.magic, job.record ? "UZSR" : "UZE2", 4);
+		h.version = job.record ? SourceVersion : CacheVersion;
 		h.hash = job.hash;
 		h.size = job.data.size();
 		bool ok = fwrite(&h, sizeof(h), 1, f) == 1 && fwrite(job.data.data(), 1, job.data.size(), f) == job.data.size();
@@ -217,6 +260,8 @@ namespace
 			fs::remove(tmp, ec);
 			return;
 		}
+		if (job.record)
+			return;	// (not counted: a record is a hundred bytes)
 		{
 			std::lock_guard<std::mutex> lock(S.diskMutex);
 			S.diskBytes += sizeof(h) + job.data.size();
@@ -235,7 +280,7 @@ namespace
 			WriteJob job = std::move(S.jobs.front());
 			S.jobs.pop_front();
 			S.jobBytes -= job.data.size();
-			const std::string path = FilePath(S.dir, job.hash);
+			const std::string path = job.record ? SourcePath(S.dir, job.hash) : FilePath(S.dir, job.hash);
 			lock.unlock();
 			WriteFile(job, path);
 			lock.lock();
@@ -363,7 +408,7 @@ bool ETC2Cache::ForceAll()
 	return ForceETC2.load(std::memory_order_relaxed);
 }
 
-void ETC2Cache::EncodeBGRA(const uint8_t *bgra, int w, int h, int levels, std::vector<uint8_t> &out)
+void ETC2Cache::EncodeBGRA(const uint8_t *bgra, int w, int h, int levels, std::vector<uint8_t> &out, uint64_t *chainHash)
 {
 	const size_t size = BCT_ETC2ChainSize(w, h, levels);
 	out.resize(size);
@@ -372,15 +417,144 @@ void ETC2Cache::EncodeBGRA(const uint8_t *bgra, int w, int h, int levels, std::v
 	if (cached)
 	{
 		hash = Hash(bgra, (size_t)w * h * 4, w, h, BCT_RGBA8_ETC2_EAC, levels);
+		if (chainHash) *chainHash = hash;
 		if (Get(hash, out.data(), size))
 			return;
 	}
+	else if (chainHash) *chainHash = 0;
 	const uint64_t startNS = StatNow();
 	BCT_EncodeBGRAToETC2(bgra, w, h, levels, out.data());
 	Counters.transcodes++;
 	Counters.transcodeNS += StatNow() - startNS;
 	if (cached)
 		Put(hash, out.data(), size);
+}
+
+uint64_t ETC2Cache::SourceKey(int lump, const void *params, size_t size)
+{
+	if (!Enabled() || lump < 0 || lump >= fileSystem.GetNumEntries())
+		return 0;
+	const char *archive = fileSystem.GetResourceFileFullName(fileSystem.GetFileContainer(lump));
+	const char *entry = fileSystem.GetFileFullName(lump, false);
+	if (archive == nullptr || *archive == 0 || entry == nullptr)
+		return 0;
+	std::pair<int64_t, int64_t> stamp;
+	{
+		std::lock_guard<std::mutex> lock(Src.mutex);
+		auto it = Src.stamps.find(archive);
+		if (it != Src.stamps.end())
+			stamp = it->second;
+		else
+		{
+			// (a folder's time does not change with its files: only archive files)
+			struct stat st;
+			stamp = stat(archive, &st) == 0 && S_ISREG(st.st_mode) ? std::make_pair((int64_t)st.st_size, (int64_t)st.st_mtime) :
+				std::make_pair((int64_t)-1, (int64_t)-1);
+			Src.stamps.emplace(archive, stamp);
+		}
+	}
+	if (stamp.first < 0)
+		return 0;
+	const int64_t length = fileSystem.FileLength(lump);
+	uint64_t key = 14695981039346656037ULL;
+	key = SourceHashBytes(key, &SourceVersion, sizeof(SourceVersion));
+	key = SourceHashBytes(key, archive, strlen(archive) + 1);
+	key = SourceHashBytes(key, &stamp.first, sizeof(stamp.first));
+	key = SourceHashBytes(key, &stamp.second, sizeof(stamp.second));
+	key = SourceHashBytes(key, entry, strlen(entry) + 1);
+	key = SourceHashBytes(key, &length, sizeof(length));
+	key = SourceHashBytes(key, params, size);
+	return key != 0 ? key : 1;
+}
+
+namespace
+{
+	// The record of key: this run's, else from the disk
+	bool FindSourceRecord(uint64_t key, ETC2Cache::SourceRecord &rec)
+	{
+		if (key == 0 || !ETC2Cache::Enabled())
+			return false;
+		{
+			std::lock_guard<std::mutex> lock(Src.mutex);
+			auto it = Src.records.find(key);
+			if (it != Src.records.end())
+			{
+				rec = it->second;
+				return true;
+			}
+			if (Src.missing.count(key))
+				return false;
+		}
+		std::string path;
+		{
+			std::lock_guard<std::mutex> lock(S.diskMutex);
+			StartDisk();
+			path = SourcePath(S.dir, key);
+		}
+		bool ok = false;
+		if (FILE *f = fopen(path.c_str(), "rb"))
+		{
+			EtcCacheHeader h;
+			ok = fread(&h, sizeof(h), 1, f) == 1 && memcmp(h.magic, "UZSR", 4) == 0 && h.version == SourceVersion && h.hash == key &&
+				h.size == sizeof(rec) && fread(&rec, sizeof(rec), 1, f) == 1 && SourceRecordValid(rec);
+			fclose(f);
+		}
+		std::lock_guard<std::mutex> lock(Src.mutex);
+		if (ok) Src.records[key] = rec;
+		else Src.missing.insert(key);
+		return ok;
+	}
+}
+
+bool ETC2Cache::SourceHas(uint64_t key)
+{
+	SourceRecord rec;
+	return FindSourceRecord(key, rec);
+}
+
+bool ETC2Cache::SourceGet(uint64_t key, SourceRecord &rec, std::vector<uint8_t> &chain)
+{
+	if (!FindSourceRecord(key, rec))
+	{
+		if (key != 0) Counters.sourceMisses++;
+		return false;
+	}
+	chain.resize((size_t)rec.chainSize);
+	if (!Get(rec.chainHash, chain.data(), chain.size()))
+	{
+		// its chain is gone (evicted): made again, and recorded again
+		std::lock_guard<std::mutex> lock(Src.mutex);
+		Src.records.erase(key);
+		Src.missing.insert(key);
+		Counters.sourceMisses++;
+		return false;
+	}
+	Counters.sourceHits++;
+	return true;
+}
+
+void ETC2Cache::SourcePut(uint64_t key, const SourceRecord &rec)
+{
+	if (key == 0 || rec.chainHash == 0 || !SourceRecordValid(rec) || !Enabled())
+		return;
+	{
+		std::lock_guard<std::mutex> lock(Src.mutex);
+		if (Src.records.count(key))
+			return;	// (the same key makes the same upload)
+		Src.records[key] = rec;
+		Src.missing.erase(key);
+	}
+	std::lock_guard<std::mutex> lock(S.diskMutex);
+	StartDisk();
+	if (S.stopping || S.jobs.size() >= MaxQueuedJobs)
+		return;	// (recorded again next time)
+	if (S.writer == nullptr)
+		S.writer = new std::thread(WriterThread);	// (never destroyed, see above)
+	WriteJob job{ key, std::vector<uint8_t>((const uint8_t *)&rec, (const uint8_t *)&rec + sizeof(rec)), true };
+	S.jobBytes += job.data.size();
+	S.jobs.push_back(std::move(job));
+	S.diskCV.notify_one();
+	Counters.sourcePuts++;
 }
 
 int ETC2Cache::Transcode(unsigned char *buffer, size_t size, int w, int h, int mips, int format)
@@ -400,6 +574,9 @@ ETC2Cache::Stats ETC2Cache::TakeStats()
 	s.misses = Counters.misses.exchange(0);
 	s.transcodes = Counters.transcodes.exchange(0);
 	s.folderFiles = Counters.folderFiles.exchange(0);
+	s.sourceHits = Counters.sourceHits.exchange(0);
+	s.sourceMisses = Counters.sourceMisses.exchange(0);
+	s.sourcePuts = Counters.sourcePuts.exchange(0);
 	s.hashBytes = Counters.hashBytes.exchange(0);
 	s.readBytes = Counters.readBytes.exchange(0);
 	s.hashMs = Counters.hashNS.exchange(0) / 1e6;

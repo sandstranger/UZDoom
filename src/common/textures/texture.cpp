@@ -22,9 +22,12 @@
 **
 */
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <string.h>
 #include "printf.h"
+#include "etc2cache.h"
 #include "files.h"
 #include "filesystem.h"
 
@@ -312,6 +315,77 @@ bool FTexture::ProcessData(unsigned char* buffer, int w, int h, bool ispatch)
 //	Initializes the buffer for the texture data
 //
 //===========================================================================
+
+uint64_t FTexture::BufferSourceKey(int translation, int flags, const void *params, size_t size)
+{
+	auto imageTex = dynamic_cast<FImageTexture *>(this);
+	FImageSource *image = GetImage();
+	if (imageTex == nullptr || image == nullptr || imageTex->GetNoRemap0() || !image->PixelsFromLumpAlone() || image->IsGPUOnly() ||
+		image->GetNumOfFrames() != 1 || translation != 0 || (flags & (CTF_Indexed | CTF_Upscale | CTF_CheckOnly)) || size > 64)
+		return 0;
+	// (the state before: CreateTexBuffer changes only what is not determined yet, and smooths a masked one's edges)
+	struct
+	{
+		int32_t flags, width, height;
+		int8_t translucent, masked, areacount, unused;
+		uint8_t params[64];
+	} key;
+	memset(&key, 0, sizeof(key));
+	key.flags = flags;
+	key.width = Width;
+	key.height = Height;
+	key.translucent = bTranslucent;
+	key.masked = Masked;
+	key.areacount = areacount;
+	memcpy(key.params, params, size);
+	return ETC2Cache::SourceKey(image->LumpNum(), &key, sizeof(key));
+}
+
+uint32_t FTexture::SaveBufferState(uint8_t *out, uint32_t max) const
+{
+	const int n = std::max<int>(areacount, 0);
+	const uint32_t size = 3 + n * 2 * sizeof(float);
+	if (size > max || n > 4 || (n > 0 && areas == nullptr))
+		return 0;
+	out[0] = (uint8_t)bTranslucent;
+	out[1] = Masked;
+	out[2] = (uint8_t)areacount;
+	for (int i = 0; i < n; i++)
+	{
+		memcpy(out + 3 + i * 8, &areas[i].top, sizeof(float));
+		memcpy(out + 3 + i * 8 + 4, &areas[i].height, sizeof(float));
+	}
+	return size;
+}
+
+bool FTexture::RestoreBufferState(const uint8_t *in, uint32_t size)
+{
+	if (size < 3)
+		return false;
+	const int8_t translucent = (int8_t)in[0], count = (int8_t)in[2];
+	if (in[1] > 1 || translucent < -1 || translucent > 1 || count < -1 || count > 4 || size != 3 + std::max<int>(count, 0) * 2 * sizeof(float))
+		return false;
+	bTranslucent = translucent;
+	Masked = in[1] != 0;
+	if (count != areacount)
+	{
+		// (as FindHoles: -1 leaves the areas, 0 has none)
+		if (count > 0)
+		{
+			FloatRect *rcs = (FloatRect *)ImageArena.Alloc(count * sizeof(FloatRect));
+			for (int i = 0; i < count; i++)
+			{
+				rcs[i].width = rcs[i].left = -1.0f;
+				memcpy(&rcs[i].top, in + 3 + i * 8, sizeof(float));
+				memcpy(&rcs[i].height, in + 3 + i * 8 + 4, sizeof(float));
+			}
+			areas = rcs;
+		}
+		else if (count == 0) areas = nullptr;
+		areacount = count;
+	}
+	return true;
+}
 
 static std::atomic<uint32_t> TexBufferCount{ 0 };
 static std::atomic<uint64_t> TexBufferNS{ 0 };

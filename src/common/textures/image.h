@@ -137,6 +137,8 @@ public:
 	virtual bool IsGPUOnly() { return false; }			// @Cockatrice - Image can only exist on the GPU, and CPU manipulation of this image will not be possible. Used for DDS Compressed Textures
 	// CopyPixels may run on any thread (it only reads the lump with a reader of its own and decodes it, nothing shared)
 	virtual bool CopiesPixelsOnAnyThread() const { return false; }
+	// The pixels come from the image's lump alone (no palette, no other lump): the ETC2 cache's source key
+	virtual bool PixelsFromLumpAlone() const { return false; }
 
 	// Texture scan cache (texturemanager.cpp): a PNG (1) or DDS (2) image made by its TryCreate from a lump reads only
 	// the first ScanCacheHeaderBytes() bytes of it, so CreateFromScanCache makes the same image from those bytes

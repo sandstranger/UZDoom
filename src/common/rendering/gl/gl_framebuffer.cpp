@@ -1581,6 +1581,11 @@ IHardwareTexture *OpenGLFrameBuffer::CreateHardwareTexture(int numchannels)
 	return new FHardwareTexture(numchannels);
 }
 
+bool OpenGLFrameBuffer::UploadsBySource(FTexture *tex, int translation, int scaleflags, bool noMips)
+{
+	return FHardwareTexture::HasETC2Source(tex, translation, scaleflags, noMips);
+}
+
 void OpenGLFrameBuffer::PrecacheMaterial(FMaterial *mat, int translation)
 {
 	if (mat->Source()->GetUseType() == ETextureType::SWCanvas) return;

@@ -303,6 +303,14 @@ public:
 	FTextureBuffer CreateTexBuffer(int translation, int flags = 0);
 	// The images CreateTexBuffer decoded (any thread) and the time, since the last call
 	static void TakeTexBufferStats(unsigned &count, double &ms);
+	// Forced ETC2 by source (ETC2Cache::SourceKey; the renderers' BindOrCreate): what CreateTexBuffer(translation,
+	// flags) makes is the same for the same lump, flags and texture state when the image's pixels come from its lump
+	// alone, untranslated and not upscaled. The key of that with the renderer's params (at most 64 bytes); 0: none.
+	uint64_t BufferSourceKey(int translation, int flags, const void *params, size_t size);
+	// The texture state CreateTexBuffer leaves (translucency, masked, holes): kept with the source record, and given
+	// back when the record's chain is taken instead of the buffer
+	uint32_t SaveBufferState(uint8_t *out, uint32_t max) const;
+	bool RestoreBufferState(const uint8_t *in, uint32_t size);
 	virtual bool DetermineTranslucency();
 	bool GetTranslucency()
 	{

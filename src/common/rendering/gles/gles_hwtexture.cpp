@@ -250,7 +250,21 @@ unsigned int FHardwareTexture::CreateTexture(unsigned char * buffer, int w, int 
 	{
 		etc2Levels = mipmap && TexFilter[gl_texture_filter].mipmapping ? BCT_FullMipLevels(rw, rh) : 1;
 		std::vector<uint8_t> etc2;
-		ETC2Cache::EncodeBGRA(buffer, rw, rh, etc2Levels, etc2);
+		uint64_t chainHash = 0;
+		ETC2Cache::EncodeBGRA(buffer, rw, rh, etc2Levels, etc2, &chainHash);
+		if (etc2SourceKey != 0 && etc2SourceTex != nullptr && chainHash != 0)
+		{
+			// (BindOrCreate's texture, its buffer made: the next upload takes this chain by source)
+			ETC2Cache::SourceRecord rec;
+			rec.chainHash = chainHash;
+			rec.chainSize = etc2.size();
+			rec.w = rw;
+			rec.h = rh;
+			rec.levels = etc2Levels;
+			rec.format = BCT_RGBA8_ETC2_EAC;
+			rec.stateSize = etc2SourceTex->SaveBufferState(rec.state, sizeof(rec.state));
+			if (rec.stateSize > 0) ETC2Cache::SourcePut(etc2SourceKey, rec);
+		}
 		size_t pos = 0;
 		int lw = rw, lh = rh;
 		for (int level = 0; level < etc2Levels; level++)
@@ -520,6 +534,55 @@ bool FHardwareTexture::CreateCompressed(FImageSource *src, int texunit, bool red
 	if (!native && !etc2)
 		return false;
 
+	const size_t blockBytes = kind == 1 ? 8 : 16;
+	auto levelBytes = [blockBytes](int lw, int lh) { return (size_t)std::max(1, (lw + 3) / 4) * std::max(1, (lh + 3) / 4) * blockBytes; };
+
+	// The levels from base up (as many as are there) into the texture
+	auto upload = [&](const uint8_t *base, size_t baseSize, int bw, int bh, int baseMips, int uploadFormat)
+	{
+		if (glTexID == 0)
+			glGenTextures(1, &glTexID);
+		if (texunit > 0) glActiveTexture(GL_TEXTURE0 + texunit);
+		if (texunit >= 0) lastbound[texunit] = glTexID;
+		glBindTexture(GL_TEXTURE_2D, glTexID);
+
+		size_t pos = 0;
+		int levels = 0, lw = bw, lh = bh;
+		for (int level = 0; level < baseMips; level++)
+		{
+			const size_t size = levelBytes(lw, lh);
+			if (baseSize - pos < size)
+				break;
+			glCompressedTexImage2D(GL_TEXTURE_2D, level, uploadFormat, lw, lh, 0, (GLsizei)size, base + pos);
+			pos += size;
+			levels++;
+			lw = std::max(1, lw >> 1);
+			lh = std::max(1, lh >> 1);
+		}
+		// (the levels there are: complete for any filter; never glGenerateMipmap on a compressed texture)
+		if (gles.texMaxLevel)
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, std::max(levels - 1, 0));
+		mipmapped = true;
+		glTextureBytes = 4;
+		SetTextureBytes(pos);
+
+		if (texunit > 0) glActiveTexture(GL_TEXTURE0);
+		return levels > 0;
+	};
+
+	// By source (ETC2Cache::SourceKey): the transcode an earlier upload made, the lump neither read nor hashed
+	uint64_t sourceKey = 0;
+	if (!native && gles.texMaxLevel)
+	{
+		const int32_t params[] = { 0x53444c47 /* GLDS */, bcFormat, w, h, reduceQuality, world, hw_TextureQuality(),
+			(int32_t)gl_texture_maxsize, gles.max_texturesize };
+		sourceKey = ETC2Cache::SourceKey(src->LumpNum(), params, sizeof(params));
+		ETC2Cache::SourceRecord rec;
+		std::vector<uint8_t> chain;
+		if (sourceKey != 0 && ETC2Cache::SourceGet(sourceKey, rec, chain) && rec.format == BCT_ETC2Format(bcFormat))
+			return upload(chain.data(), chain.size(), rec.w, rec.h, rec.levels, rec.format);
+	}
+
 	FileReader reader = fileSystem.OpenFileReader(src->LumpNum(), FileSys::EReaderType::READER_SHARED, 0);
 	if (!reader.isOpen())
 		return false;
@@ -532,9 +595,6 @@ bool FHardwareTexture::CreateCompressed(FImageSource *src, int texunit, bool red
 		free(data);
 		return false;
 	}
-
-	const size_t blockBytes = kind == 1 ? 8 : 16;
-	auto levelBytes = [blockBytes](int lw, int lh) { return (size_t)std::max(1, (lw + 3) / 4) * std::max(1, (lh + 3) / 4) * blockBytes; };
 
 	// The levels left out (gl_texture_quality for the sprites and decals, gl_texture_maxsize for the world
 	// textures): the texture starts at a smaller level of the chain, as the mip levels are already there. Only the
@@ -601,7 +661,57 @@ bool FHardwareTexture::CreateCompressed(FImageSource *src, int texunit, bool red
 			return false;
 		}
 		uploadFormat = BCT_ETC2Format(bcFormat);
+		if (sourceKey != 0 && hash != 0)
+		{
+			ETC2Cache::SourceRecord rec;
+			rec.chainHash = hash;
+			rec.chainSize = baseSize;
+			rec.w = bw;
+			rec.h = bh;
+			rec.levels = baseMips;
+			rec.format = uploadFormat;
+			ETC2Cache::SourcePut(sourceKey, rec);
+		}
 	}
+
+	const bool uploaded = upload(base, baseSize, bw, bh, baseMips, uploadFormat);
+	free(data);
+	return uploaded;
+}
+
+//===========================================================================
+//
+// Forced ETC2 by source (ETC2Cache::SourceKey): BindOrCreate's texture made from its buffer has the same chain for
+// the same buffer key (FTexture::BufferSourceKey) and upload: the gl_texture_maxsize halving, the GPU's size, the
+// levels (CreateTexture). The chain an earlier upload recorded is uploaded as CreateTexture's forced path does,
+// the texture given the state its buffer left.
+//
+//===========================================================================
+
+uint64_t FHardwareTexture::ETC2SourceKey(FTexture *tex, int translation, int flags, bool mipmap)
+{
+	if (tex == nullptr || tex->isHardwareCanvas() || (flags & CTF_Indexed) || tex->GetNoCompress() || !BCT_Available() ||
+		!gles.etc2Textures || !gles.texMaxLevel || !((gles.esVersion > 0 && ETC2Cache::ForceAll()) || gl_texture_etc2_transcode == 1))
+		return 0;
+	const int32_t params[] = { 0x53454c47 /* GLES */, (int32_t)gl_texture_maxsize, gles.max_texturesize, mipmap,
+		mipmap && TexFilter[gl_texture_filter].mipmapping };
+	return tex->BufferSourceKey(translation, flags | CTF_ProcessData, params, sizeof(params));
+}
+
+bool FHardwareTexture::HasETC2Source(FTexture *tex, int translation, int flags, bool noMips)
+{
+	// (PrecacheMaterial's BindOrCreate: a new texture, mipmapped)
+	return ETC2Cache::SourceHas(ETC2SourceKey(tex, translation, flags, true));
+}
+
+bool FHardwareTexture::CreateFromETC2Source(FTexture *tex, uint64_t key, int texunit)
+{
+	ETC2Cache::SourceRecord rec;
+	std::vector<uint8_t> chain;
+	if (!ETC2Cache::SourceGet(key, rec, chain) || rec.format != BCT_RGBA8_ETC2_EAC || rec.w > gles.max_texturesize ||
+		rec.h > gles.max_texturesize || chain.size() != BCT_ETC2ChainSize(rec.w, rec.h, rec.levels) ||
+		!tex->RestoreBufferState(rec.state, rec.stateSize))
+		return false;
 
 	if (glTexID == 0)
 		glGenTextures(1, &glTexID);
@@ -610,28 +720,28 @@ bool FHardwareTexture::CreateCompressed(FImageSource *src, int texunit, bool red
 	glBindTexture(GL_TEXTURE_2D, glTexID);
 
 	size_t pos = 0;
-	int levels = 0, lw = bw, lh = bh;
-	for (int level = 0; level < baseMips; level++)
+	int lw = rec.w, lh = rec.h;
+	for (int level = 0; level < rec.levels; level++)
 	{
-		const size_t size = levelBytes(lw, lh);
-		if (baseSize - pos < size)
-			break;
-		glCompressedTexImage2D(GL_TEXTURE_2D, level, uploadFormat, lw, lh, 0, (GLsizei)size, base + pos);
+		const size_t size = (size_t)std::max(1, (lw + 3) / 4) * std::max(1, (lh + 3) / 4) * 16;
+		glCompressedTexImage2D(GL_TEXTURE_2D, level, BCT_RGBA8_ETC2_EAC, lw, lh, 0, (GLsizei)size, chain.data() + pos);
 		pos += size;
-		levels++;
 		lw = std::max(1, lw >> 1);
 		lh = std::max(1, lh >> 1);
 	}
-	// (the levels there are: complete for any filter; never glGenerateMipmap on a compressed texture)
-	if (gles.texMaxLevel)
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, std::max(levels - 1, 0));
-	mipmapped = true;
-	glTextureBytes = 4;
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, rec.levels - 1);
+	if (gles.esVersion > 0 && gles.textureSwizzle)
+	{
+		// (RGBA order: no swizzle)
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_RED);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_BLUE);
+	}
 	SetTextureBytes(pos);
+	mipmapped = true;	// (the levels it has; never glGenerateMipmap on a compressed texture)
+	noCompress = tex->GetNoCompress();
 
 	if (texunit > 0) glActiveTexture(GL_TEXTURE0);
-	free(data);
-	return levels > 0;
+	return true;
 }
 
 bool FHardwareTexture::BindOrCreate(FTexture *tex, int texunit, int clampmode, int translation, int flags)
@@ -663,6 +773,16 @@ bool FHardwareTexture::BindOrCreate(FTexture *tex, int texunit, int clampmode, i
 
 		if (!tex->isHardwareCanvas())
 		{
+			// Forced ETC2 by source: the chain of an earlier upload, the image not decoded
+			const uint64_t sourceKey = glTextureBytes == 4 ? ETC2SourceKey(tex, translation, flags, needmipmap) : 0;
+			if (sourceKey != 0 && CreateFromETC2Source(tex, sourceKey, texunit))
+			{
+				if (forcenofilter && clampmode <= CLAMP_XY) clampmode += CLAMP_NOFILTER - CLAMP_NONE;
+				GLRenderer->mSamplerManager->Bind(texunit, clampmode, 255);
+				return true;
+			}
+			etc2SourceKey = sourceKey;	// (CreateTexture records the chain)
+			etc2SourceTex = tex;
 			texbuffer = tex->CreateTexBuffer(translation, flags | CTF_ProcessData);
 			w = texbuffer.mWidth;
 			h = texbuffer.mHeight;
@@ -688,7 +808,10 @@ bool FHardwareTexture::BindOrCreate(FTexture *tex, int texunit, int clampmode, i
 			}
 		}
 		noCompress = tex->GetNoCompress();
-		if (!CreateTexture(pixels, w, h, texunit, needmipmap, "FHardwareTexture.BindOrCreate"))
+		const unsigned int created = CreateTexture(pixels, w, h, texunit, needmipmap, "FHardwareTexture.BindOrCreate");
+		etc2SourceKey = 0;
+		etc2SourceTex = nullptr;
+		if (!created)
 		{
 			// could not create texture
 			return false;

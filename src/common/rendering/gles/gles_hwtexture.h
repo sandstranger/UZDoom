@@ -72,7 +72,12 @@ private:
 	bool mipmapped = false;
 	size_t texMemory = 0;	// (the GPU memory of its levels: StatTextureBytes, the memory statistics)
 
+	// Forced ETC2 by source (ETC2Cache::SourceKey): set by BindOrCreate for its CreateTexture, which records the chain
+	uint64_t etc2SourceKey = 0;
+	FTexture *etc2SourceTex = nullptr;
+
 	void SetTextureBytes(size_t bytes);
+	bool CreateFromETC2Source(FTexture *tex, uint64_t key, int texunit);
 
 public:
 	FHardwareTexture(int numchannels = 4, bool disablefilter = false)
@@ -92,6 +97,9 @@ public:
 
 	unsigned int Bind(int texunit, bool needmipmap);
 	bool BindOrCreate(FTexture* tex, int texunit, int clampmode, int translation, int flags);
+	// The source key of tex's forced ETC2 upload through BindOrCreate (0: none), and whether it has a record
+	static uint64_t ETC2SourceKey(FTexture *tex, int translation, int flags, bool mipmap);
+	static bool HasETC2Source(FTexture *tex, int translation, int flags, bool noMips);
 
 	void AllocateBuffer(int w, int h, int texelsize);
 	uint8_t* MapBuffer();

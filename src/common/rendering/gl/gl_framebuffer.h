@@ -205,6 +205,7 @@ public:
 	void SetTextureFilterMode() override;
 	IHardwareTexture *CreateHardwareTexture(int numchannels) override;
 	void PrecacheMaterial(FMaterial *mat, int translation) override;
+	bool UploadsBySource(FTexture *tex, int translation, int scaleflags, bool noMips) override;
 	void PrequeueMaterial(FMaterial* mat, int translation) override;
 	
 	void PauseBackgroundCache(bool block) override {

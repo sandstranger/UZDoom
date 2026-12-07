@@ -455,6 +455,7 @@ void hw_PrecacheTexture(uint8_t *texhitlist, TMap<PClassActor*, bool> &actorhitl
 					auto layerTex = dynamic_cast<FImageTexture *>(layer.layerTexture);
 					if (layerTex == nullptr || layerTex->GetNoRemap0() || layerTex->isHardwareCanvas()) continue;
 					if (layerTex->HasHardwareTexture(0, layer.scaleFlags)) continue;	// (uploaded before)
+					if (screen->UploadsBySource(layerTex, 0, layer.scaleFlags, gtex->GetNoMipmaps())) continue;	// (its ETC2 chain by source)
 					decodeList.Push(layerTex->GetImage());
 				}
 			}
@@ -551,8 +552,8 @@ void hw_PrecacheTexture(uint8_t *texhitlist, TMap<PClassActor*, bool> &actorhitl
 			"%u waited for %.0f ms\n", da.decoded, da.threads, da.listed, da.decodeMs, da.taken, da.waited, da.waitMs);
 		const ETC2Cache::Stats st = ETC2Cache::TakeStats();
 		Printf("  ETC2 cache: %u from RAM, %u from disk (%.1f MB) and %u missed %.0f ms, %.1f MB hashed %.0f ms, %u transcoded %.0f ms, "
-			"cache folder walked (%u files) %.0f ms\n",
+			"cache folder walked (%u files) %.0f ms; by source %u taken, %u not, %u recorded\n",
 			st.ramHits, st.diskHits, st.readBytes / 1048576.0, st.misses, st.readMs, st.hashBytes / 1048576.0, st.hashMs,
-			st.transcodes, st.transcodeMs, st.folderFiles, st.folderMs);
+			st.transcodes, st.transcodeMs, st.folderFiles, st.folderMs, st.sourceHits, st.sourceMisses, st.sourcePuts);
 	}
 }

@@ -60,6 +60,7 @@ public:
 
 	int CopyPixels(FBitmap *bmp, int conversion, int frame = 0) override;
 	bool CopiesPixelsOnAnyThread() const override { return true; }	// (a reader of its own off the main thread)
+	bool PixelsFromLumpAlone() const override { return true; }		// (its palette, if any, is in the lump)
 	int ReadPixels(FImageLoadParams *params, FBitmap *bmp) override;
 	int ReadPixels(FileReader *reader, FBitmap *bmp, int conversion);
 	int ReadTranslatedPixels(FileReader *reader, FBitmap *bmp, const PalEntry *remap, int conversion) override;
