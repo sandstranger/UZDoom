@@ -36,6 +36,8 @@
 #include "gles_renderer.h"
 #include "hw_programcache.h"
 #include "hw_batching.h"
+#include "i_time.h"
+#include "selaco.h"
 #include <map>
 #include <memory>
 #include <string>
@@ -1099,14 +1101,21 @@ void FShaderManager::PrewarmVariants()
 		FShader::sStartupDone = true;
 		return;
 	}
+	const uint64_t startNS = I_nsTime();
 	const TArray<FString> recorded = ProgramBinaryCache::RecordedVariants(ProgramCacheNamespace().GetChars(), ProgramCacheDriver().GetChars());
 	FShader::sCacheOnly = true;
+	int loaded = 0;
 	for (auto collection : mPassShaders)
-		collection->PrewarmVariants(recorded);
+		loaded += collection->PrewarmVariants(recorded);
 	FShader::sCacheOnly = false;
 	FShader::sStartupDone = true;
 	glUseProgram(0);
 	mActiveShader = nullptr;
+	if (g_SelacoMode)
+	{
+		Printf("  shaders: %d variants of earlier runs loaded (%u recorded) %.0f ms\n",
+			loaded, recorded.Size(), (I_nsTime() - startNS) / 1e6);
+	}
 }
 
 FShader *FShaderManager::BindEffect(int effect, EPassType passType, ShaderFlavourData &flavour)

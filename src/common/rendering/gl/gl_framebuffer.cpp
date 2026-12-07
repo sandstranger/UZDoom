@@ -1032,8 +1032,10 @@ void OpenGLFrameBuffer::InitializeState()
 	mViewpoints = new HWViewpointBuffer(screen->mPipelineNbr);
 	mLights = new FLightBuffer(screen->mPipelineNbr);
 	mBones = new BoneBuffer(screen->mPipelineNbr);
+	const uint64_t rendererNS = I_nsTime();
 	GLRenderer = new FGLRenderer(this);
 	GLRenderer->Initialize(GetWidth(), GetHeight());
+	if (g_SelacoMode) Printf("  renderer set up (shader manager, buffers) %.0f ms\n", (I_nsTime() - rendererNS) / 1e6);
 
 	static_cast<GLDataBuffer*>(mLights->GetBuffer())->BindBase();
 	static_cast<GLDataBuffer*>(mBones->GetBuffer())->BindBase();

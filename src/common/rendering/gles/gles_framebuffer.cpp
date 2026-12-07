@@ -50,6 +50,7 @@
 #include "hw_cvars.h"
 #include "hw_batching.h"
 #include "hw_programcache.h"
+#include "selaco.h"
 
 EXTERN_CVAR (Bool, vid_vsync)
 EXTERN_CVAR(Int, gl_tonemap)
@@ -151,8 +152,10 @@ void OpenGLFrameBuffer::InitializeState()
 	mViewpoints = new HWViewpointBuffer(mPipelineNbr);
 	mLights = new FLightBuffer(mPipelineNbr);
 	mBones = new BoneBuffer(mPipelineNbr);
+	const uint64_t rendererNS = I_nsTime();
 	GLRenderer = new FGLRenderer(this);
 	GLRenderer->Initialize(GetWidth(), GetHeight());
+	if (g_SelacoMode) Printf("  renderer set up (shader manager, buffers) %.0f ms\n", (I_nsTime() - rendererNS) / 1e6);
 	static_cast<GLDataBuffer*>(mLights->GetBuffer())->BindBase();
 	static_cast<GLDataBuffer*>(mBones->GetBuffer())->BindBase();
 	// the shader variants earlier runs built on first use come from the binary cache now

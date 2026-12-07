@@ -4464,7 +4464,7 @@ static int D_InitGame(const FIWADInfo* iwad_info, std::vector<FileSys::ResourceN
 						int(int64_t(shader_progress) * min(shadersDone, shaderCount) / shaderCount));
 				}
 			}
-			if (g_SelacoMode) Printf("  shaders: %d programs %.0f ms (with the start screen's frames between them)\n", shadersDone + 1, (I_nsTime() - shadersNS) / 1e6);
+			if (g_SelacoMode) Printf("  shaders: %d programs compiled at the start %.0f ms (with the start screen's frames between them)\n", screen->GetShaderCount(), (I_nsTime() - shadersNS) / 1e6);
 		}
 		if (StartScreen)
 		{

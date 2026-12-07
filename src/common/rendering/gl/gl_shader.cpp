@@ -1448,11 +1448,12 @@ bool FShaderManager::CompileNextShader()
 			FinishShaderConversions();
 			// the variants earlier runs built on first use come from the binary cache now
 			const uint64_t prewarmNS = I_nsTime();
-			const int prewarmed = mPassShaders[NORMAL_PASS]->PrewarmVariants(ProgramBinaryCache::RecordedVariants(ProgramCacheNamespace(), ProgramCacheDriver().GetChars()));
+			const TArray<FString> recorded = ProgramBinaryCache::RecordedVariants(ProgramCacheNamespace(), ProgramCacheDriver().GetChars());
+			const int prewarmed = mPassShaders[NORMAL_PASS]->PrewarmVariants(recorded);
 			if (g_SelacoMode)
 			{
-				Printf("  shaders: conversions finished %.0f ms, %d variants of earlier runs loaded %.0f ms\n",
-					(prewarmNS - finishNS) / 1e6, prewarmed, (I_nsTime() - prewarmNS) / 1e6);
+				Printf("  shaders: conversions finished %.0f ms, %d variants of earlier runs loaded (%u recorded) %.0f ms\n",
+					(prewarmNS - finishNS) / 1e6, prewarmed, recorded.Size(), (I_nsTime() - prewarmNS) / 1e6);
 			}
 			FShader::sStartupDone = true;
 #endif
