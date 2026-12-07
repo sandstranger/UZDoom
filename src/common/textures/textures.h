@@ -223,6 +223,7 @@ protected:
 	bool Masked = false;			// Texture (might) have holes
 	bool bHasCanvas = false;
 	bool bHdr = false; 				// only canvas textures for now.
+	bool bNoCompress = false;		// re-uploaded all the time (the start screen): never transcoded to ETC2
 	int8_t bTranslucent = -1;
 	int8_t areacount = 0;			// this is capped at 4 sections.
 
@@ -260,6 +261,8 @@ public:
 	bool isCanvas() const { return bHasCanvas; }
 
 	bool IsHDR() const { return bHdr; }
+	void SetNoCompress() { bNoCompress = true; }
+	bool GetNoCompress() const { return bNoCompress; }
 
 	int GetSourceLump() { return SourceLump; }	// needed by the scripted GetName method.
 	void SetSourceLump(int sl) { SourceLump  = sl; }

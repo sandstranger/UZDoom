@@ -84,6 +84,7 @@ private:
 	} glInfo; // Used to manage shared information between threads when loading
 
 	bool forcenofilter;
+	bool noCompress = false;	// (FTexture::GetNoCompress: no forced ETC2)
 
 	unsigned int glTexID = 0;
 	unsigned int glBufferID = 0;

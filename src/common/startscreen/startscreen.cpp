@@ -660,7 +660,12 @@ void FStartScreen::NetProgress(int count)
 
 void FStartScreen::Render(bool force)
 {
+#ifdef __ANDROID__
+	// (every redraw is a frame on the main thread, between the loading steps: a bar at 10 fps is enough)
+	static uint64_t minwaittime = 100;
+#else
 	static uint64_t minwaittime = 30;
+#endif
 
 	auto nowtime = I_msTime();
 	// Do not refresh too often. This function gets called a lot more frequently than the screen can update.
@@ -718,16 +723,21 @@ void FStartScreen::ValidateTexture()
 		auto imgsource = CreateStartScreenTexture(StartupBitmap);
 		StartupTexture = MakeGameTexture(new FImageTexture(imgsource), nullptr, ETextureType::Override);
 		StartupTexture->SetScale(1.f / Scale, 1.f / Scale);
+		// (re-uploaded at every notch of the progress bar: a forced ETC2 transcode of the whole bitmap each time
+		// took about half of the startup on phones, the bar's redraw rate adapting to its cost)
+		StartupTexture->GetTexture()->SetNoCompress();
 	}
 	if (HeaderTexture == nullptr && HeaderBitmap.GetWidth() > 0)
 	{
 		auto imgsource = CreateStartScreenTexture(HeaderBitmap);
 		HeaderTexture = MakeGameTexture(new FImageTexture(imgsource), nullptr, ETextureType::Override);
+		HeaderTexture->GetTexture()->SetNoCompress();
 	}
 	if (NetTexture == nullptr && NetBitmap.GetWidth() > 0)
 	{
 		auto imgsource = CreateStartScreenTexture(NetBitmap);
 		NetTexture = MakeGameTexture(new FImageTexture(imgsource), nullptr, ETextureType::Override);
+		NetTexture->GetTexture()->SetNoCompress();
 	}
 }
 

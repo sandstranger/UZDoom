@@ -63,6 +63,7 @@ public:
 private:
 
 	bool forcenofilter;
+	bool noCompress = false;	// (FTexture::GetNoCompress: no forced ETC2)
 
 	unsigned int glTexID = 0;
 	uint8_t* texBuffer;

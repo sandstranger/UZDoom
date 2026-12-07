@@ -245,7 +245,7 @@ unsigned int FHardwareTexture::CreateTexture(unsigned char * buffer, int w, int 
 	// Forced ETC2: the textures with data (not the copies and render targets, the 1 byte ones, Selaco's lightmaps)
 	int etc2Levels = 0;
 	size_t etc2Bytes = 0;
-	if (firstCall && glBufferID == 0 && !noData && !noGLSwizzle && (glTextureBytes == 0 || glTextureBytes == 4))
+	if (firstCall && glBufferID == 0 && !noData && !noGLSwizzle && !noCompress && (glTextureBytes == 0 || glTextureBytes == 4))
 		etc2Levels = UploadForcedETC2(buffer, rw, rh, mipmap && TexFilter[gl_texture_filter].mipmapping && !forcenofilter, &etc2Bytes);
 
 	if (etc2Levels > 0)
@@ -992,6 +992,7 @@ bool FHardwareTexture::BindOrCreate(FTexture *tex, int texunit, int clampmode, i
 				w = tex->GetWidth();
 				h = tex->GetHeight();
 			}
+			noCompress = tex->GetNoCompress();
 			if (!CreateTexture(texbuffer.mBuffer, w, h, texunit, needmipmap, "FHardwareTexture.BindOrCreate"))
 			{
 				// could not create texture
