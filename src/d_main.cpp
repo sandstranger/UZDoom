@@ -886,7 +886,7 @@ CUSTOM_CVAR(Int, compatmode, 0, CVAR_ARCHIVE|CVAR_NOINITCALL)
 			COMPATF_WALLRUN | COMPATF_NOTOSSDROPS | COMPATF_LIGHT | COMPATF_MASKEDMIDTEX;
 		w = COMPATF2_BADANGLES | COMPATF2_FLOORMOVE | COMPATF2_POINTONLINE | COMPATF2_EXPLODE2 | COMPATF2_VOODOO_ZOMBIES |
 			COMPATF2_EMULATEMIKOPORTALS | COMPATF2_RESERVEDLINEFLAG | COMPATF2_HITSCANSWITCHES |
-			COMPATF2_MONSTERPROJLINES | COMPATF2_INFINITEMELEE | COMPATF2_NOSOULCEILBOUNCE;
+			COMPATF2_MONSTERPROJLINES | COMPATF2_INFINITEMELEE | COMPATF2_NOSOULCEILBOUNCE | COMPATF2_GAPSQUEEZE;
 		break;
 
 	case 3: // Boom compat mode
@@ -915,7 +915,7 @@ CUSTOM_CVAR(Int, compatmode, 0, CVAR_ARCHIVE|CVAR_NOINITCALL)
 			COMPATF_INVISIBILITY | COMPATF_HITSCAN | COMPATF_WALLRUN | COMPATF_NOTOSSDROPS | COMPATF_MASKEDMIDTEX;
 		w = COMPATF2_POINTONLINE | COMPATF2_EXPLODE2 | COMPATF2_EMULATEMIKOPORTALS | COMPATF2_RESERVEDLINEFLAG |
 		    COMPATF2_TRANSFERSECRET | COMPATF2_HITSCANSWITCHES | COMPATF2_MONSTERPROJLINES | COMPATF2_INFINITEMELEE |
-			COMPATF2_BOOMUSEBLOCKING | COMPATF2_BOOMSCROLLSTRICT | COMPATF2_NOSOULCEILBOUNCE;
+			COMPATF2_BOOMUSEBLOCKING | COMPATF2_BOOMSCROLLSTRICT | COMPATF2_NOSOULCEILBOUNCE | COMPATF2_GAPSQUEEZE;
 		break;
 
 	case 7: // Stricter MBF compatibility
@@ -925,7 +925,7 @@ CUSTOM_CVAR(Int, compatmode, 0, CVAR_ARCHIVE|CVAR_NOINITCALL)
 		w = COMPATF2_POINTONLINE | COMPATF2_EXPLODE1 | COMPATF2_EXPLODE2 | COMPATF2_AVOID_HAZARDS | COMPATF2_STAYONLIFT |
 			COMPATF2_RESERVEDLINEFLAG | COMPATF2_EMULATEMIKOPORTALS | COMPATF2_TRANSFERSECRET |
 			COMPATF2_HITSCANSWITCHES | COMPATF2_MONSTERPROJLINES | COMPATF2_INFINITEMELEE |
-			COMPATF2_BOOMUSEBLOCKING | COMPATF2_BOOMSCROLLSTRICT | COMPATF2_NOSOULCEILBOUNCE;
+			COMPATF2_BOOMUSEBLOCKING | COMPATF2_BOOMSCROLLSTRICT | COMPATF2_NOSOULCEILBOUNCE | COMPATF2_GAPSQUEEZE;
 		break;
 
 	case 8: // MBF21 compat mode
@@ -943,7 +943,7 @@ CUSTOM_CVAR(Int, compatmode, 0, CVAR_ARCHIVE|CVAR_NOINITCALL)
 		w = COMPATF2_POINTONLINE | COMPATF2_EXPLODE1 | COMPATF2_EXPLODE2 | COMPATF2_AVOID_HAZARDS | COMPATF2_STAYONLIFT |
 			COMPATF2_RESERVEDLINEFLAG | COMPATF2_EMULATEMIKOPORTALS | COMPATF2_TRANSFERSECRET |
 			COMPATF2_HITSCANSWITCHES | COMPATF2_MONSTERPROJLINES | COMPATF2_INFINITEMELEE |
-			COMPATF2_BOOMUSEBLOCKING | COMPATF2_BOOMSCROLLSTRICT;
+			COMPATF2_BOOMUSEBLOCKING | COMPATF2_BOOMSCROLLSTRICT | COMPATF2_GAPSQUEEZE;
 		break;
 	}
 	compatflags = v;
@@ -1008,6 +1008,7 @@ CVAR (Flag, compat_infinitemelee,		compatflags2, COMPATF2_INFINITEMELEE);
 CVAR (Flag, compat_boomuseblocking,		compatflags2, COMPATF2_BOOMUSEBLOCKING);
 CVAR (Flag, compat_boomscrollstrict,	compatflags2, COMPATF2_BOOMSCROLLSTRICT);
 CVAR (Flag, compat_nocountlost,			compatflags2, COMPATF2_NOCOUNTLOST);
+CVAR (Flag, compat_gapsqueeze,			compatflags2, COMPATF2_GAPSQUEEZE);
 
 CVAR(Bool, vid_activeinbackground, false, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
 
@@ -4096,6 +4097,44 @@ static int D_InitGame(const FIWADInfo* iwad_info, std::vector<FileSys::ResourceN
 		}
 	}
 
+	auto ScreenInit = [&](bool early, int step)
+	{
+		if (nostartscreen == early) return;
+
+		switch (step)
+		{
+		default:
+			assert(false);
+			return;
+		case 0:
+			if (!(restart || norun))
+				V_Init2();
+			break;
+		case 1:
+			if (!(batchrun || norun)) Printf ("V_Init: allocate screen.\n");
+			if (!(restart || norun))
+			{
+				screen->CompileNextShader();
+			}
+			else if(!norun)
+			{
+				// Update screen palette when restarting
+				screen->UpdatePalette();
+			}
+			break;
+		case 2:
+			// (a part of the bar for the shaders compiled at the end, see "Init complete")
+			if (!nostartscreen && screen != nullptr && screen->GetShaderCount() > 0) shader_progress = max(max_progress / 8, 1);
+			StartScreen = nostartscreen? nullptr : GetGameStartScreen(per_shader_progress > 0 ? max_progress * 10 / 9 : max_progress + 3 + shader_progress);
+			setmodeneeded = true;
+			if (StartScreen != nullptr) StartScreen->Render();
+			break;
+		}
+	};
+
+	// (after the Steam Deck settings above: the window is made with them)
+	ScreenInit(true, 0);
+
 	CLOCK_START
 	// [RH] Initialize localizable strings.
 	GStrings.LoadStrings(fileSystem, language);
@@ -4120,8 +4159,12 @@ static int D_InitGame(const FIWADInfo* iwad_info, std::vector<FileSys::ResourceN
 
 	TexMan.Init();
 
+	ScreenInit(true, 1);
+
 	// Base systems have been inited; enable cvar callbacks
 	FBaseCVar::EnableCallbacks ();
+
+	ScreenInit(true, 2);
 
 	// +compatmode cannot be used on the command line, so use this as a substitute
 	auto compatmodeval = Args->CheckValue(FArg_compatmode);
@@ -4355,24 +4398,11 @@ static int D_InitGame(const FIWADInfo* iwad_info, std::vector<FileSys::ResourceN
 	// window, or see if we aren't using initializing OpenGL for the
 	// replacement widget framework, or clean up the code to handle
 	// swapping between multiple GL contexts)
-	if (!(restart || norun))
-		V_Init2();
-
-	if (!(batchrun || norun)) Printf ("V_Init: allocate screen.\n");
-	if (!(restart || norun))
-	{
-		screen->CompileNextShader();
-	}
-	else if(!norun)
-	{
-		// Update screen palette when restarting
-		screen->UpdatePalette();
-	}
-
-	if (!nostartscreen && screen != nullptr && screen->GetShaderCount() > 0) shader_progress = max(max_progress / 8, 1);
-	StartScreen = nostartscreen? nullptr : GetGameStartScreen(per_shader_progress > 0 ? max_progress * 10 / 9 : max_progress + 3 + shader_progress);
-	setmodeneeded = true;
-	if (StartScreen != nullptr) StartScreen->Render();
+	//
+	// Sill FIXME: Hack in place to make startups nicer for now
+	ScreenInit(false, 0);
+	ScreenInit(false, 1);
+	ScreenInit(false, 2);
 
 	if (norun || batchrun)
 	{
