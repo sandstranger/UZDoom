@@ -1656,7 +1656,16 @@ SoundHandle OpenALSoundRenderer::LoadSoundRaw(uint8_t *sfxdata, int length, int 
 
 SoundHandle OpenALSoundRenderer::LoadSound(uint8_t *sfxdata, int length, int def_loop_start, int def_loop_end)
 {
-	SoundHandle retval = { NULL };
+	PreparedSound prepared;
+	PrepareSound(sfxdata, length, def_loop_start, def_loop_end, prepared);
+	return LoadPreparedSound(prepared);
+}
+
+// Decoded, at its rate, as IMA4 or PCM, with its loop points: everything but the buffer (no AL buffer is made and
+// nothing printed, so the sound precache runs it on worker threads)
+void OpenALSoundRenderer::PrepareSound(const uint8_t *sfxdata, int length, int def_loop_start, int def_loop_end, PreparedSound &out)
+{
+	out = PreparedSound();
 	uint32_t loop_start = 0, loop_end = ~0u;
 	zmusic_bool startass = false, endass = false;
 
@@ -1672,7 +1681,7 @@ SoundHandle OpenALSoundRenderer::LoadSound(uint8_t *sfxdata, int length, int def
 	}
 	auto decoder = CreateDecoder(sfxdata, length, true);
 	if (!decoder)
-		return retval;
+		return;
 
 	ChannelConfig chans;
 	SampleType type;
@@ -1683,9 +1692,9 @@ SoundHandle OpenALSoundRenderer::LoadSound(uint8_t *sfxdata, int length, int def
 	if (format == AL_NONE)
 	{
 		SoundDecoder_Close(decoder);
-		Printf("Unsupported audio format: %s, %s\n", GetChannelConfigName(chans),
+		out.error.Format("Unsupported audio format: %s, %s\n", GetChannelConfigName(chans),
 			GetSampleTypeName(type));
-		return retval;
+		return;
 	}
 	int samplesize = SampleTypeSize(type) * ChannelCount(chans);
 
@@ -1710,7 +1719,7 @@ SoundHandle OpenALSoundRenderer::LoadSound(uint8_t *sfxdata, int length, int def
 	SoundDecoder_Close(decoder);
 	if (total == 0)
 	{
-		return retval;
+		return;
 	}
 
 	const int channels = ChannelCount(chans);
@@ -1733,20 +1742,53 @@ SoundHandle OpenALSoundRenderer::LoadSound(uint8_t *sfxdata, int length, int def
 		}
 	}
 
+	if (!startass) loop_start = Scale(loop_start, srate, 1000);
+	if (!endass && loop_end != ~0u) loop_end = Scale(loop_end, srate, 1000);
+	const uint32_t samples = (uint32_t)data.size() / samplesize;
+	if (loop_start > samples) loop_start = 0;
+	if (loop_end > samples) loop_end = samples;
+
+	out.rate = srate;
+	out.pcmFormat = format;
+	out.loopStart = loop_start;
+	out.loopEnd = loop_end;
+	if (type == SampleType_Int16 && snd_adpcm && AL.EXT_IMA4 && data.Size() >= AdpcmMinBytes)
+	{
+		EncodeIMA4((const int16_t *)data.Data(), data.Size() / samplesize, channels, out.data);
+		out.format = channels == 1 ? AL_FORMAT_MONO_IMA4 : AL_FORMAT_STEREO_IMA4;
+		out.pcm = std::move(data);	// (if the device refuses the IMA4)
+	}
+	else
+	{
+		out.data = std::move(data);
+		out.format = format;
+	}
+	out.valid = true;
+}
+
+SoundHandle OpenALSoundRenderer::LoadPreparedSound(PreparedSound &prepared)
+{
+	SoundHandle retval = { NULL };
+	if (!prepared.valid)
+	{
+		if (prepared.error.IsNotEmpty())
+			Printf("%s", prepared.error.GetChars());
+		return retval;
+	}
+
 	ALenum err;
 	ALuint buffer = 0;
 	alGenBuffers(1, &buffer);
 	bool buffered = false;
-	if (type == SampleType_Int16 && snd_adpcm && AL.EXT_IMA4 && data.Size() >= AdpcmMinBytes)
+	if (prepared.pcm.Size() > 0)
 	{
-		TArray<uint8_t> ima;
-		EncodeIMA4((const int16_t *)data.Data(), data.Size() / samplesize, channels, ima);
-		alBufferData(buffer, channels == 1 ? AL_FORMAT_MONO_IMA4 : AL_FORMAT_STEREO_IMA4, ima.Data(), (ALsizei)ima.Size(), srate);
+		alBufferData(buffer, prepared.format, prepared.data.Data(), (ALsizei)prepared.data.Size(), prepared.rate);
 		buffered = getALError() == AL_NO_ERROR;	// (else as PCM)
 	}
 	if (!buffered)
 	{
-		alBufferData(buffer, format, &data[0], (ALsizei)data.size(), srate);
+		const TArray<uint8_t> &pcm = prepared.pcm.Size() > 0 ? prepared.pcm : prepared.data;
+		alBufferData(buffer, prepared.pcmFormat, pcm.Data(), (ALsizei)pcm.Size(), prepared.rate);
 		if((err=getALError()) != AL_NO_ERROR)
 		{
 			Printf("Failed to buffer data: %s\n", alGetString(err));
@@ -1757,12 +1799,7 @@ SoundHandle OpenALSoundRenderer::LoadSound(uint8_t *sfxdata, int length, int def
 	}
 	CountSoundBuffer(buffer, 1);
 
-	if (!startass) loop_start = Scale(loop_start, srate, 1000);
-	if (!endass && loop_end != ~0u) loop_end = Scale(loop_end, srate, 1000);
-	const uint32_t samples = (uint32_t)data.size() / samplesize;
-	if (loop_start > samples) loop_start = 0;
-	if (loop_end > samples) loop_end = samples;
-
+	const uint32_t loop_start = prepared.loopStart, loop_end = prepared.loopEnd;
 	if ((loop_start > 0 || loop_end > 0) && loop_end > loop_start && AL.SOFT_loop_points)
 	{
 		ALint loops[2] = { static_cast<ALint>(loop_start), static_cast<ALint>(loop_end) };

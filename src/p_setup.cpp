@@ -454,6 +454,7 @@ void P_FreeLevelData (bool fullgc)
 void P_SetupLevel(FLevelLocals *Level, int position, bool newGame, int mapVersion)
 {
 	unsigned int i;
+	const uint64_t setupNS = I_nsTime();
 
 	Level->ShaderStartTime = I_msTimeFS(); // indicate to the shader system that the level just started
 
@@ -617,8 +618,18 @@ void P_SetupLevel(FLevelLocals *Level, int position, bool newGame, int mapVersio
 	// preload graphics and sounds
 	if (precache)
 	{
+		const uint64_t precacheNS = I_nsTime();
 		PrecacheLevel(Level);
+		const uint64_t texturesNS = I_nsTime();
 		S_PrecacheLevel(Level);
+		if (g_SelacoMode)
+		{
+			extern uint64_t EngineStartNS;
+			const uint64_t now = I_nsTime();
+			Printf("  level %s set up: %.0f ms before the precache, textures precached %.0f ms, sounds %.0f ms (%.0f ms since the engine started)\n",
+				Level->MapName.GetChars(), (precacheNS - setupNS) / 1e6, (texturesNS - precacheNS) / 1e6, (now - texturesNS) / 1e6,
+				EngineStartNS != 0 ? (now - EngineStartNS) / 1e6 : 0.);
+		}
 		char memstats[256];
 		Printf("%s\n", I_MemoryStats(memstats, sizeof(memstats)));
 	}

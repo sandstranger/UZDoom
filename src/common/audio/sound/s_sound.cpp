@@ -24,6 +24,13 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <algorithm>
+#include <condition_variable>
+#include <functional>
+#include <mutex>
+#include <thread>
+#include <unordered_map>
+#include <vector>
 
 #include "c_cvars.h"
 
@@ -39,6 +46,8 @@
 #include "g_levellocals.h"
 #include "i_time.h"
 #include "selaco.h"
+#include "filesystem.h"
+#include "i_sound.h"
 
 CVARD(Bool, snd_enabled, true, CVAR_ARCHIVE | CVAR_GLOBALCONFIG, "enables/disables sound effects")
 CVAR(Bool, i_soundinbackground, false, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
@@ -116,6 +125,190 @@ void SoundEngine::Shutdown ()
 
 //==========================================================================
 //
+// The sound precache on worker threads
+//
+// CacheMarkedSounds loads the level's sounds one after another, and most of that time is spent decoding them
+// (Ogg) and converting them (rate, IMA4): work for which neither the sound system nor the main thread is needed.
+// The sounds its walk will load are listed first, in the order it loads them; worker threads read and prepare
+// them ahead of it, and LoadSound only hands each to the sound system. Which sounds are loaded, linked or left
+// empty is still decided by the same serial walk: a listed sound it does not load costs only the work, and one it
+// loads but was not listed is read and decoded by LoadSound as before.
+//
+//==========================================================================
+
+enum class SoundLumpFormat { None, Voc, Raw, Dmx, Decoder };
+
+// How LoadSound reads a sound's bytes (one test, so the workers decode exactly the sounds LoadSound decodes)
+static SoundLumpFormat SoundLumpFormatOf(const uint8_t *sfxp, int size, bool loadRaw)
+{
+	if (size <= 8) return SoundLumpFormat::None;
+	int32_t dmxlen = LittleLong(((const int32_t *)sfxp)[1]);
+	if (size > 19 && memcmp(sfxp, "Creative Voice File", 19) == 0) return SoundLumpFormat::Voc;
+	if (loadRaw) return SoundLumpFormat::Raw;
+	if (sfxp[0] == 3 && sfxp[1] == 0 && dmxlen <= size - 8) return SoundLumpFormat::Dmx;
+	return SoundLumpFormat::Decoder;
+}
+
+struct SoundPrefetch
+{
+	struct Item
+	{
+		// (what the workers need of the sound, copied: the walk changes the sounds while they run)
+		int lump = sfx_empty, loopStart = -1, loopEnd = -1;
+		bool loadRaw = false;
+		bool ready = false, usable = false, decoded = false;
+		TArray<uint8_t> bytes;		// not decoded (VOC, raw, DMX): the bytes LoadSound reads
+		PreparedSound prepared;		// decoded
+	};
+
+	std::vector<Item> items;
+	std::unordered_map<const sfxinfo_t*, unsigned> index;
+	std::vector<std::thread> workers;
+	std::mutex lock;
+	std::condition_variable cv;
+	unsigned next = 0;			// the next item a worker takes
+	unsigned consumed = 0;		// the items up to this one are taken by the walk
+	unsigned window = 0;		// how far the workers run ahead of the walk (the memory of the prepared sounds)
+	bool stop = false;
+	unsigned used = 0;
+
+	void Start(unsigned threads)
+	{
+		window = threads * 2 + 2;
+		for (unsigned i = 0; i < threads; i++)
+			workers.emplace_back([this] { Work(); });
+	}
+
+	void Work()
+	{
+		for (;;)
+		{
+			unsigned k;
+			{
+				std::unique_lock<std::mutex> l(lock);
+				cv.wait(l, [this] { return stop || next >= items.size() || next < consumed + window; });
+				if (stop || next >= items.size()) return;
+				k = next++;
+			}
+			Item &it = items[k];
+			try
+			{
+				// (a reader of its own: the shared one is the main thread's)
+				FileReader reader = fileSystem.OpenFileReader(it.lump, FileSys::EReaderType::READER_NEW, 0);
+				TArray<uint8_t> bytes(reader.GetLength(), true);
+				auto len = reader.Read(bytes.data(), bytes.size());
+				bytes.Resize(len);
+				if (SoundLumpFormatOf(bytes.data(), (int)bytes.size(), it.loadRaw) == SoundLumpFormat::Decoder)
+				{
+					GSnd->PrepareSound(bytes.data(), (int)bytes.size(), it.loopStart, it.loopEnd, it.prepared);
+					it.decoded = true;
+				}
+				else
+				{
+					it.bytes = std::move(bytes);
+				}
+				it.usable = true;
+			}
+			catch (...)
+			{
+				it.usable = false;	// (LoadSound reads it, as before)
+			}
+			{
+				std::lock_guard<std::mutex> l(lock);
+				it.ready = true;
+			}
+			cv.notify_all();
+		}
+	}
+
+	// The walk's sound: waits for its item; nullptr if it is not listed (or could not be read)
+	Item *Take(const sfxinfo_t *sfx)
+	{
+		auto found = index.find(sfx);
+		if (found == index.end()) return nullptr;
+		const unsigned k = found->second;
+		index.erase(found);
+		Item &it = items[k];
+		{
+			std::unique_lock<std::mutex> l(lock);
+			consumed = std::max(consumed, k + 1);
+			cv.notify_all();
+			cv.wait(l, [&it] { return it.ready; });
+		}
+		if (!it.usable) return nullptr;
+		used++;
+		return &it;
+	}
+
+	~SoundPrefetch()
+	{
+		{
+			std::lock_guard<std::mutex> l(lock);
+			stop = true;
+		}
+		cv.notify_all();
+		for (auto &w : workers) w.join();
+	}
+};
+
+void SoundEngine::ListSoundsToLoad(TArray<sfxinfo_t*> &list)
+{
+	// the loaded sounds a sound's lump links it to (CheckLinks), and the listed ones (loaded before it in the walk)
+	std::unordered_map<int, std::vector<const sfxinfo_t*>> loaded, listed;
+	for (unsigned i = 0; i < S_sfx.Size(); i++)
+	{
+		if (S_sfx[i].data.isValid() && S_sfx[i].link == sfxinfo_t::NO_LINK)
+			loaded[S_sfx[i].lumpnum].push_back(&S_sfx[i]);
+	}
+	auto links = [](const std::unordered_map<int, std::vector<const sfxinfo_t*>> &lumps, const sfxinfo_t *sfx)
+	{
+		auto found = lumps.find(sfx->lumpnum);
+		if (found == lumps.end()) return false;
+		for (auto other : found->second)
+			if (!sfx->bLoadRAW || sfx->RawRate == other->RawRate) return true;
+		return false;
+	};
+
+	// LoadSound's first try
+	auto load = [&](sfxinfo_t *sfx)
+	{
+		if (sfx->data.isValid() || sfx->lumpnum == sfx_empty) return;
+		if (links(loaded, sfx) || links(listed, sfx)) return;
+		listed[sfx->lumpnum].push_back(sfx);
+		list.Push(sfx);
+	};
+	// CacheSound (with the engine's IsCacheable) and CacheRandomSound
+	std::function<void(sfxinfo_t*)> cache = [&](sfxinfo_t *sfx)
+	{
+		if (!IsCacheable(sfx) || sfx->bTentative) return;
+		while (!sfx->bRandomHeader && isValidSoundId(sfx->link))
+		{
+			sfx = &S_sfx[sfx->link.index()];
+		}
+		if (sfx->bRandomHeader)
+		{
+			const FRandomSoundList* rl = &S_rnd[sfx->link.index()];
+			for (unsigned i = 0; i < rl->Choices.Size(); ++i)
+			{
+				cache(&S_sfx[rl->Choices[i].index()]);
+			}
+		}
+		else
+		{
+			load(sfx);
+		}
+	};
+	for (unsigned i = 1; i < S_sfx.Size(); ++i)
+	{
+		if (S_sfx[i].bUsed)
+		{
+			cache(&S_sfx[i]);
+		}
+	}
+}
+
+//==========================================================================
+//
 // MarkUsed
 //
 //==========================================================================
@@ -142,12 +335,48 @@ void SoundEngine::CacheMarkedSounds()
 		MarkUsed(chan->SoundID);
 	}
 
+	const uint64_t startNS = I_nsTime();
+	SoundPrefetch prefetch;
+	unsigned threads = 0;
+	if (GSnd != nullptr && !GSnd->IsNull())
+	{
+		TArray<sfxinfo_t*> list;
+		ListSoundsToLoad(list);
+		const unsigned cores = std::max(1u, std::thread::hardware_concurrency());
+		threads = std::min({ list.Size(), std::max(1u, cores - 1), 6u });
+		if (threads > 0)
+		{
+			prefetch.items.resize(list.Size());
+			for (unsigned k = 0; k < list.Size(); k++)
+			{
+				auto &it = prefetch.items[k];
+				it.lump = list[k]->lumpnum;
+				it.loopStart = list[k]->LoopStart;
+				it.loopEnd = list[k]->LoopEnd;
+				it.loadRaw = list[k]->bLoadRAW;
+				prefetch.index[list[k]] = k;
+			}
+			prefetch.Start(threads);
+		}
+	}
+	struct PrefetchScope
+	{
+		SoundPrefetch *&ref;
+		PrefetchScope(SoundPrefetch *&r, SoundPrefetch *p) : ref(r) { ref = p; }
+		~PrefetchScope() { ref = nullptr; }
+	} scope(mPrefetch, threads > 0 ? &prefetch : nullptr);
+
 	for (unsigned i = 1; i < S_sfx.Size(); ++i)
 	{
 		if (S_sfx[i].bUsed)
 		{
 			CacheSound(&S_sfx[i]);
 		}
+	}
+	if (g_SelacoMode && threads > 0)
+	{
+		Printf("  sounds precached: %u read and decoded ahead on %u threads (%u listed) %.0f ms\n",
+			prefetch.used, threads, (unsigned)prefetch.items.size(), (I_nsTime() - startNS) / 1e6);
 	}
 	for (unsigned i = 1; i < S_sfx.Size(); ++i)
 	{
@@ -1053,21 +1282,31 @@ void SoundEngine::RestartChannel(FSoundChan *chan)
 //
 //==========================================================================
 
-sfxinfo_t *SoundEngine::CheckLinks(sfxinfo_t *sfx) {
-	// See if there is another sound already initialized with this lump. If so,
-	// then set this one up as a link, and don't load the sound again.
+int SoundEngine::FindLoadedLink(const sfxinfo_t *sfx) const
+{
 	for (unsigned int i = 0; i < S_sfx.Size(); i++)
 	{
 		if (S_sfx[i].data.isValid() && S_sfx[i].link == sfxinfo_t::NO_LINK && S_sfx[i].lumpnum == sfx->lumpnum &&
 			(!sfx->bLoadRAW || (sfx->RawRate == S_sfx[i].RawRate)))	// Raw sounds with different sample rates may not share buffers, even if they use the same source data.
 		{
-			DPrintf(DMSG_NOTIFY, "Linked %s to %s (%d)\n", sfx->name.GetChars(), S_sfx[i].name.GetChars(), i);
-			sfx->link = FSoundID::fromInt(i);
-			// This is necessary to avoid using the rolloff settings of the linked sound if its
-			// settings are different.
-			if (sfx->Rolloff.MinDistance == 0) sfx->Rolloff = S_Rolloff;
-			return &S_sfx[i];
+			return (int)i;
 		}
+	}
+	return -1;
+}
+
+sfxinfo_t *SoundEngine::CheckLinks(sfxinfo_t *sfx) {
+	// See if there is another sound already initialized with this lump. If so,
+	// then set this one up as a link, and don't load the sound again.
+	const int i = FindLoadedLink(sfx);
+	if (i >= 0)
+	{
+		DPrintf(DMSG_NOTIFY, "Linked %s to %s (%d)\n", sfx->name.GetChars(), S_sfx[i].name.GetChars(), i);
+		sfx->link = FSoundID::fromInt(i);
+		// This is necessary to avoid using the rolloff settings of the linked sound if its
+		// settings are different.
+		if (sfx->Rolloff.MinDistance == 0) sfx->Rolloff = S_Rolloff;
+		return &S_sfx[i];
 	}
 
 	return sfx;
@@ -1106,33 +1345,44 @@ sfxinfo_t *SoundEngine::LoadSound(sfxinfo_t *sfx)
 			if (g_SelacoMode) Printf(TEXTCOLOR_GOLD"Loading sound %s on main thread!\n", sfx->name.GetChars());
 		#endif
 
-		auto sfxdata = ReadSound(sfx->lumpnum);
-		int size = (int)sfxdata.size();
-		if (size > 8)
+		// (read, and decoded, ahead by the precache's workers)
+		SoundPrefetch::Item *pre = mPrefetch != nullptr ? mPrefetch->Take(sfx) : nullptr;
+		if (pre != nullptr && pre->decoded)
 		{
-			auto sfxp = sfxdata.data();
-			int32_t dmxlen = LittleLong(((int32_t *)sfxp)[1]);
-			// If the sound is voc, use the custom loader.
-			if (size > 19 && memcmp (sfxp, "Creative Voice File", 19) == 0)
+			sfx->data = GSnd->LoadPreparedSound(pre->prepared);
+			pre->prepared = PreparedSound();
+		}
+		else
+		{
+			auto sfxdata = pre != nullptr ? std::move(pre->bytes) : ReadSound(sfx->lumpnum);
+			int size = (int)sfxdata.size();
+			if (size > 8)
 			{
-				sfx->data = GSnd->LoadSoundVoc(sfxp, size);
-			}
-			// If the sound is raw, just load it as such.
-			else if (sfx->bLoadRAW)
-			{
-				sfx->data = GSnd->LoadSoundRaw(sfxp, size, sfx->RawRate, 1, 8, sfx->LoopStart);
-			}
-			// Otherwise, try the sound as DMX format.
-			else if (((uint8_t *)sfxp)[0] == 3 && ((uint8_t *)sfxp)[1] == 0 && dmxlen <= size - 8)
-			{
-				int frequency = LittleShort(((uint16_t *)sfxp)[1]);
-				if (frequency == 0) frequency = 11025;
-				sfx->data = GSnd->LoadSoundRaw(sfxp+8, dmxlen, frequency, 1, 8, sfx->LoopStart);
-			}
-			// If that fails, let the sound system try and figure it out.
-			else
-			{
-				sfx->data = GSnd->LoadSound(sfxp, size, sfx->LoopStart, sfx->LoopEnd);
+				auto sfxp = sfxdata.data();
+				int32_t dmxlen = LittleLong(((int32_t *)sfxp)[1]);
+				switch (SoundLumpFormatOf(sfxp, size, sfx->bLoadRAW))
+				{
+				// If the sound is voc, use the custom loader.
+				case SoundLumpFormat::Voc:
+					sfx->data = GSnd->LoadSoundVoc(sfxp, size);
+					break;
+				// If the sound is raw, just load it as such.
+				case SoundLumpFormat::Raw:
+					sfx->data = GSnd->LoadSoundRaw(sfxp, size, sfx->RawRate, 1, 8, sfx->LoopStart);
+					break;
+				// Otherwise, try the sound as DMX format.
+				case SoundLumpFormat::Dmx:
+				{
+					int frequency = LittleShort(((uint16_t *)sfxp)[1]);
+					if (frequency == 0) frequency = 11025;
+					sfx->data = GSnd->LoadSoundRaw(sfxp+8, dmxlen, frequency, 1, 8, sfx->LoopStart);
+					break;
+				}
+				// If that fails, let the sound system try and figure it out.
+				default:
+					sfx->data = GSnd->LoadSound(sfxp, size, sfx->LoopStart, sfx->LoopEnd);
+					break;
+				}
 			}
 		}
 

@@ -40,6 +40,9 @@
 #include "m_misc.h"
 #include "sc_man.h"
 #include "version.h"
+#include "i_specialpaths.h"
+#include <string>
+#include <vector>
 
 EXTERN_CVAR(Bool, queryiwad);
 EXTERN_CVAR(String, queryiwad_key);
@@ -415,12 +418,229 @@ int FIWadManager::ScanIWAD (const char *iwad)
 
 //==========================================================================
 //
+// The IWADINFO of IWAD files (.iwad, .ipk3, .ipk7) between starts
+//
+// To read it, CheckIWADInfo opened the whole file (Selaco.ipk3: 55000 entries, about a third of a second on a
+// phone) at every start, before the file is opened again to be loaded. Its text is kept by the file's path, size
+// and modification time: a file that changes is opened again, and a text that does not parse is not kept (its
+// error is printed at every start, as before). i_iwadinfocache turns it off.
+//
+//==========================================================================
+
+CVARD(Bool, i_iwadinfocache, true, CVAR_ARCHIVE|CVAR_GLOBALCONFIG, "keep the IWADINFO of IWAD files between starts")
+
+namespace
+{
+	const uint32_t IwadInfoCacheMagic = 0x57495A55;	// "UZIW"
+	const uint32_t IwadInfoCacheVersion = 1;
+
+	struct IwadInfoCacheEntry
+	{
+		std::string path, text;
+		int64_t size = -1, time = 0;
+		bool keep = false;		// (looked up this start: written back)
+	};
+
+	struct
+	{
+		bool loaded = false, changed = false;
+		std::vector<IwadInfoCacheEntry> entries;
+		unsigned kept = 0, read = 0;
+	} IwadInfoCache;
+
+	FString IwadInfoCachePath()
+	{
+		return M_GetCachePath(true) + "/iwadinfo.bin";
+	}
+
+	bool IwadFileStamp(const char *fn, int64_t &size, int64_t &time)
+	{
+		size_t s = 0;
+		time_t t = 0;
+		if (!GetFileInfo(fn, &s, &t)) return false;
+		size = (int64_t)s;
+		time = (int64_t)t;
+		return true;
+	}
+
+	void LoadIwadInfoCache()
+	{
+		IwadInfoCache.loaded = true;
+		const FString path = IwadInfoCachePath();
+		FILE *f = fopen(path.GetChars(), "rb");
+		if (f == nullptr) return;
+		std::vector<uint8_t> data;
+		if (fseek(f, 0, SEEK_END) == 0)
+		{
+			const long size = ftell(f);
+			if (size > 0 && size < (1 << 24) && fseek(f, 0, SEEK_SET) == 0)
+			{
+				data.resize((size_t)size);
+				if (fread(data.data(), 1, data.size(), f) != data.size()) data.clear();
+			}
+		}
+		fclose(f);
+
+		size_t pos = 0;
+		auto get = [&](void *dst, size_t n)
+		{
+			if (n > data.size() - pos) return false;
+			memcpy(dst, data.data() + pos, n);
+			pos += n;
+			return true;
+		};
+		auto getString = [&](std::string &s)
+		{
+			uint32_t len = 0;
+			if (!get(&len, 4) || len > data.size() - pos) return false;
+			s.assign((const char *)data.data() + pos, len);
+			pos += len;
+			return true;
+		};
+		uint32_t magic = 0, version = 0, count = 0;
+		if (!get(&magic, 4) || !get(&version, 4) || magic != IwadInfoCacheMagic || version != IwadInfoCacheVersion) return;
+		if (!get(&count, 4) || count > 4096) return;
+		std::vector<IwadInfoCacheEntry> entries(count);
+		for (auto &e : entries)
+		{
+			if (!getString(e.path) || !get(&e.size, 8) || !get(&e.time, 8) || !getString(e.text)) return;
+		}
+		if (pos != data.size()) return;
+		IwadInfoCache.entries = std::move(entries);
+	}
+
+	// The entries looked up this start (the files no longer found go)
+	void WriteIwadInfoCache()
+	{
+		if (!IwadInfoCache.loaded) return;
+		size_t keep = 0;
+		for (auto &e : IwadInfoCache.entries) keep += e.keep;
+		if (!IwadInfoCache.changed && keep == IwadInfoCache.entries.size()) return;
+
+		std::vector<uint8_t> data;
+		auto put = [&](const void *src, size_t n) { data.insert(data.end(), (const uint8_t *)src, (const uint8_t *)src + n); };
+		auto putString = [&](const std::string &s)
+		{
+			const uint32_t len = (uint32_t)s.size();
+			put(&len, 4);
+			put(s.data(), s.size());
+		};
+		const uint32_t magic = IwadInfoCacheMagic, version = IwadInfoCacheVersion, count = (uint32_t)keep;
+		put(&magic, 4);
+		put(&version, 4);
+		put(&count, 4);
+		for (auto &e : IwadInfoCache.entries)
+		{
+			if (!e.keep) continue;
+			putString(e.path);
+			put(&e.size, 8);
+			put(&e.time, 8);
+			putString(e.text);
+		}
+
+		const FString path = IwadInfoCachePath();
+		const FString tmp = path + ".tmp";
+		FILE *f = fopen(tmp.GetChars(), "wb");
+		if (f == nullptr) return;
+		bool ok = fwrite(data.data(), 1, data.size(), f) == data.size();
+		ok = fclose(f) == 0 && ok;
+		if (ok)
+		{
+			remove(path.GetChars());
+			ok = rename(tmp.GetChars(), path.GetChars()) == 0;
+		}
+		if (!ok) remove(tmp.GetChars());
+		IwadInfoCache.changed = false;
+	}
+
+	const IwadInfoCacheEntry *FindIwadInfo(const char *fn, int64_t size, int64_t time)
+	{
+		if (!IwadInfoCache.loaded) LoadIwadInfoCache();
+		for (auto &e : IwadInfoCache.entries)
+		{
+			if (e.path == fn && e.size == size && e.time == time)
+			{
+				e.keep = true;
+				return &e;
+			}
+		}
+		return nullptr;
+	}
+
+	void KeepIwadInfo(const char *fn, int64_t size, int64_t time, const char *text, size_t length)
+	{
+		auto &entries = IwadInfoCache.entries;
+		for (size_t i = entries.size(); i-- > 0;)
+		{
+			if (entries[i].path == fn) entries.erase(entries.begin() + i);
+		}
+		IwadInfoCacheEntry e;
+		e.path = fn;
+		e.size = size;
+		e.time = time;
+		e.text.assign(text, length);
+		e.keep = true;
+		entries.push_back(std::move(e));
+		IwadInfoCache.changed = true;
+	}
+}
+
+void FIWadManager::InfoCacheStats(unsigned &kept, unsigned &read)
+{
+	kept = IwadInfoCache.kept;
+	read = IwadInfoCache.read;
+}
+
+//==========================================================================
+//
+// An IWADINFO's definition: its index (that of an IWAD of the same name if there is one)
+//
+//==========================================================================
+
+int FIWadManager::AddIWADInfo(const char *fn, const char *data, int datasize)
+{
+	FIWADInfo result;
+	ParseIWadInfo(fn, data, datasize, &result);
+
+	for (unsigned i = 0, count = mIWadInfos.Size(); i < count; ++i)
+	{
+		if (mIWadInfos[i].Name == result.Name)
+		{
+			return i;
+		}
+	}
+
+	mOrderNames.Push(result.Name);
+	return mIWadInfos.Push(result);
+}
+
+//==========================================================================
+//
 // Look for IWAD definition lump
 //
 //==========================================================================
 
 int FIWadManager::CheckIWADInfo(const char* fn)
 {
+	int64_t stampSize = -1, stampTime = 0;
+	const bool stamped = i_iwadinfocache && IwadFileStamp(fn, stampSize, stampTime);
+	if (stamped)
+	{
+		if (auto kept = FindIwadInfo(fn, stampSize, stampTime))
+		{
+			try
+			{
+				const int index = AddIWADInfo(fn, kept->text.data(), (int)kept->text.size());
+				IwadInfoCache.kept++;
+				return index;
+			}
+			catch (CRecoverableError &)
+			{
+				// (not expected: it parsed when it was kept) the file is read below
+			}
+		}
+	}
+
 	FileSystem check;
 
 	FileSys::LumpFilterInfo lfi;
@@ -436,20 +656,14 @@ int FIWadManager::CheckIWADInfo(const char* fn)
 			try
 			{
 
-				FIWADInfo result;
 				auto data = check.ReadFile(num);
-				ParseIWadInfo(fn, data.string(), (int)data.size(), &result);
-
-				for (unsigned i = 0, count = mIWadInfos.Size(); i < count; ++i)
+				const int index = AddIWADInfo(fn, data.string(), (int)data.size());
+				if (stamped)
 				{
-					if (mIWadInfos[i].Name == result.Name)
-					{
-						return i;
-					}
+					KeepIwadInfo(fn, stampSize, stampTime, data.string(), data.size());
+					IwadInfoCache.read++;
 				}
-
-				mOrderNames.Push(result.Name);
-				return mIWadInfos.Push(result);
+				return index;
 			}
 			catch (CRecoverableError & err)
 			{
@@ -599,6 +813,7 @@ void FIWadManager::ValidateIWADs()
 		}
 		p.mInfoIndex = index;
 	}
+	WriteIwadInfoCache();
 }
 
 //==========================================================================

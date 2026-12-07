@@ -81,6 +81,19 @@ typedef bool (*SoundStreamCallback)(SoundStream *stream, void *buff, int len, vo
 struct SoundDecoder;
 class MIDIDevice;
 
+// What LoadSound makes of a sound's bytes before the sound system is involved: decoded and converted on any
+// thread (PrepareSound), handed to the sound system on the main thread (LoadPreparedSound)
+struct PreparedSound
+{
+	TArray<uint8_t> data;		// the buffer's contents; from the default PrepareSound, the bytes themselves
+	TArray<uint8_t> pcm;		// with compressed data: the PCM, in case the device does not take it
+	int format = 0, pcmFormat = 0, rate = 0;
+	uint32_t loopStart = 0, loopEnd = 0;
+	int defLoopStart = -1, defLoopEnd = -1;
+	bool valid = false;
+	FString error;				// printed by LoadPreparedSound
+};
+
 class SoundRenderer
 {
 public:
@@ -94,6 +107,9 @@ public:
 	virtual void SetMusicVolume (float volume) = 0;
 	virtual void UpdateMusicParams() = 0;
 	virtual SoundHandle LoadSound(uint8_t *sfxdata, int length, int def_loop_start, int def_loop_end) = 0;
+	// LoadSound in two steps: the first touches neither the sound system nor the console (any thread)
+	virtual void PrepareSound(const uint8_t *sfxdata, int length, int def_loop_start, int def_loop_end, PreparedSound &out);
+	virtual SoundHandle LoadPreparedSound(PreparedSound &prepared);
 	SoundHandle LoadSoundVoc(uint8_t *sfxdata, int length);
 	virtual SoundHandle LoadSoundRaw(uint8_t *sfxdata, int length, int frequency, int channels, int bits, int loopstart, int loopend = -1) = 0;
 	virtual void UnloadSound (SoundHandle sfx) = 0;	// unloads a sound from memory

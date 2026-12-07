@@ -109,6 +109,8 @@ public:
 	virtual void SetMusicVolume(float volume);
 	virtual void UpdateMusicParams();
 	virtual SoundHandle LoadSound(uint8_t *sfxdata, int length, int def_loop_start, int def_loop_end);
+	void PrepareSound(const uint8_t *sfxdata, int length, int def_loop_start, int def_loop_end, PreparedSound &out) override;
+	SoundHandle LoadPreparedSound(PreparedSound &prepared) override;
 	virtual SoundHandle LoadSoundRaw(uint8_t *sfxdata, int length, int frequency, int channels, int bits, int loopstart, int loopend = -1);
 	virtual void UnloadSound(SoundHandle sfx);
 	virtual unsigned int GetMSLength(SoundHandle sfx);

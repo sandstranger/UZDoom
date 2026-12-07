@@ -4452,6 +4452,7 @@ static int D_InitGame(const FIWADInfo* iwad_info, std::vector<FileSys::ResourceN
 		// frozen for the whole compile, which on a phone without cached program binaries (first
 		// start after an install or update) took 20+ seconds.
 		{
+			const uint64_t shadersNS = I_nsTime();
 			const int shaderCount = max(screen->GetShaderCount(), 1);
 			int shadersDone = 0;
 			while(!screen->CompileNextShader())
@@ -4463,6 +4464,7 @@ static int D_InitGame(const FIWADInfo* iwad_info, std::vector<FileSys::ResourceN
 						int(int64_t(shader_progress) * min(shadersDone, shaderCount) / shaderCount));
 				}
 			}
+			if (g_SelacoMode) Printf("  shaders: %d programs %.0f ms (with the start screen's frames between them)\n", shadersDone + 1, (I_nsTime() - shadersNS) / 1e6);
 		}
 		if (StartScreen)
 		{
@@ -4567,12 +4569,15 @@ static int D_InitGame(const FIWADInfo* iwad_info, std::vector<FileSys::ResourceN
 //
 //==========================================================================
 
+uint64_t EngineStartNS = 0;	// (D_DoomMain's start: the level set up prints the time since)
+
 static int D_DoomMain_Internal (void)
 {
 	const char *wad;
 	FIWadManager *iwad_man;
 	// A steady clock: cycle_t started on clock_gettime here and stopped on the CPU counter I_Init calibrates in between
 	const uint64_t startupStartNS = I_nsTime();
+	EngineStartNS = startupStartNS;
 
 	NetworkEntityManager::NetIDStart = MAXPLAYERS + 1;
 	GC::AddMarkerFunc(GC_MarkGameRoots);
@@ -4682,6 +4687,7 @@ static int D_DoomMain_Internal (void)
 		Printf("\n");
 	}
 
+	const uint64_t beforeIwadNS = I_nsTime();
 	extern void D_ConfirmSendStats();
 	D_ConfirmSendStats();
 
@@ -4689,7 +4695,9 @@ static int D_DoomMain_Internal (void)
 
 	FString optionalwad = BaseFileSearch(OPTIONALWAD, NULL, true, GameConfig);
 
+	const uint64_t iwadListNS = I_nsTime();
 	iwad_man = new FIWadManager(basewad.GetChars(), optionalwad.GetChars());
+	const double iwadListMs = (I_nsTime() - iwadListNS) / 1e6;
 
 	// Now that we have the IWADINFO, initialize the autoload ini sections.
 	GameConfig->DoAutoloadSetup(iwad_man);
@@ -4723,7 +4731,9 @@ static int D_DoomMain_Internal (void)
 
 		std::vector<FileSys::ResourceName> pwads;
 		GetCmdLineFiles(pwads, false);
+		const uint64_t gameInfoNS = I_nsTime();
 		FString iwad = CheckGameInfo(pwads);
+		const double gameInfoMs = (I_nsTime() - gameInfoNS) / 1e6;
 
 		// The IWAD selection dialogue does not show in fullscreen so if the
 		// restart is initiated without a defined IWAD assume for now that it's not going to change.
@@ -4731,14 +4741,26 @@ static int D_DoomMain_Internal (void)
 
 		std::vector<FileSys::ResourceName> allwads;
 
+		const uint64_t findIwadNS = I_nsTime();
 		const FIWADInfo *iwad_info = iwad_man->FindIWAD(allwads, iwad.GetChars(), basewad.GetChars(), optionalwad.GetChars());
 		if (!iwad_info) return 0;	// user exited the selection popup via cancel button.
+		const uint64_t afterIwadNS = I_nsTime();
+		const double findIwadMs = (afterIwadNS - findIwadNS) / 1e6;
 
 		// Selaco's IWADINFO entries use Config = "Selaco"; this switches on Selaco-specific engine behaviour.
 		g_SelacoMode = iwad_info->Configname.CompareNoCase("Selaco") == 0;
 		if (g_SelacoMode)
 		{
 			if (!batchrun) Printf("Selaco mode enabled.\n");
+			if (!batchrun)
+			{
+				unsigned kept = 0, read = 0;
+				FIWadManager::InfoCacheStats(kept, read);
+				Printf(TEXTCOLOR_YELLOW "  before the IWAD %.0f ms (start %.0f ms, IWAD list and its strings %.0f ms), game info %.0f ms, "
+					"IWAD search %.0f ms (%u IWADINFO kept from earlier starts, %u read from their files)\n",
+					(afterIwadNS - startupStartNS) / 1e6, (beforeIwadNS - startupStartNS) / 1e6,
+					iwadListMs, gameInfoMs, findIwadMs, kept, read);
+			}
 			void M_LoadSelacoGlobals();
 			M_LoadSelacoGlobals();	// Selaco's _Globals storage (selaco.globals in the savegame folder)
 		}

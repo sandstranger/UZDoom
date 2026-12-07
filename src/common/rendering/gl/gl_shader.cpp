@@ -38,6 +38,8 @@
 #include "matrix.h"
 #include "gl_renderer.h"
 #include "hw_programcache.h"
+#include "i_time.h"
+#include "selaco.h"
 #include <map>
 #include <memory>
 #if ANDROID
@@ -1442,9 +1444,16 @@ bool FShaderManager::CompileNextShader()
 		{
 			mCompilePass = -1;
 #ifdef ANDROID
+			const uint64_t finishNS = I_nsTime();
 			FinishShaderConversions();
 			// the variants earlier runs built on first use come from the binary cache now
-			mPassShaders[NORMAL_PASS]->PrewarmVariants(ProgramBinaryCache::RecordedVariants(ProgramCacheNamespace(), ProgramCacheDriver().GetChars()));
+			const uint64_t prewarmNS = I_nsTime();
+			const int prewarmed = mPassShaders[NORMAL_PASS]->PrewarmVariants(ProgramBinaryCache::RecordedVariants(ProgramCacheNamespace(), ProgramCacheDriver().GetChars()));
+			if (g_SelacoMode)
+			{
+				Printf("  shaders: conversions finished %.0f ms, %d variants of earlier runs loaded %.0f ms\n",
+					(prewarmNS - finishNS) / 1e6, prewarmed, (I_nsTime() - prewarmNS) / 1e6);
+			}
 			FShader::sStartupDone = true;
 #endif
 			done = true;

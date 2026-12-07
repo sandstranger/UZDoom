@@ -145,6 +145,7 @@ class FIWadManager
 	void ParseIWadInfo(const char *fn, const char *data, int datasize, FIWADInfo *result = nullptr);
 	int ScanIWAD (const char *iwad);
 	int CheckIWADInfo(const char *iwad);
+	int AddIWADInfo(const char *fn, const char *data, int datasize);
 	int IdentifyVersion (std::vector<FileSys::ResourceName>& wadfiles, const char *iwad, const char *zdoom_wad, const char *optional_wad);
 	void CollectSearchPaths();
 	void AddIWADCandidates(const char *dir, bool nosubdir = true);
@@ -153,6 +154,8 @@ class FIWadManager
 public:
 
 	FIWadManager(const char *fn, const char *fnopt);
+	// The IWADINFO texts of IWAD files kept from earlier starts / read from their files, this start
+	static void InfoCacheStats(unsigned &kept, unsigned &read);
 	const FIWADInfo *FindIWAD(std::vector<FileSys::ResourceName>& wadfiles, const char *iwad, const char *basewad, const char *optionalwad);
 	const FString *GetAutoname(unsigned int num) const
 	{

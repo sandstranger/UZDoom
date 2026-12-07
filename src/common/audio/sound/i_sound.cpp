@@ -335,6 +335,28 @@ FString SoundStream::GetStats()
 
 //==========================================================================
 //
+// SoundRenderer :: PrepareSound / LoadPreparedSound
+//
+// A renderer without a split keeps the bytes, and LoadSound does it all
+//
+//==========================================================================
+
+void SoundRenderer::PrepareSound(const uint8_t *sfxdata, int length, int def_loop_start, int def_loop_end, PreparedSound &out)
+{
+	out.data.Resize(length > 0 ? length : 0);
+	if (length > 0) memcpy(out.data.Data(), sfxdata, length);
+	out.defLoopStart = def_loop_start;
+	out.defLoopEnd = def_loop_end;
+	out.valid = true;
+}
+
+SoundHandle SoundRenderer::LoadPreparedSound(PreparedSound &prepared)
+{
+	return LoadSound(prepared.data.Data(), (int)prepared.data.Size(), prepared.defLoopStart, prepared.defLoopEnd);
+}
+
+//==========================================================================
+//
 // SoundRenderer :: LoadSoundVoc
 //
 //==========================================================================

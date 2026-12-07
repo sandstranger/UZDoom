@@ -241,9 +241,12 @@ ReverbContainer *S_FindEnvironment (const char *name);
 ReverbContainer *S_FindEnvironment (int id);
 void S_AddEnvironment (ReverbContainer *settings);
 
+struct SoundPrefetch;
+
 class SoundEngine
 {
 protected:
+	SoundPrefetch* mPrefetch = nullptr;	// (CacheMarkedSounds: the sounds read and prepared by worker threads)
 	bool SoundPaused = false;		// whether sound is paused
 	int RestartEvictionsAt = 0;		// do not restart evicted channels before this time
 	SoundListener listener{};
@@ -300,6 +303,9 @@ public:
 	virtual void StopChannel(FSoundChan* chan);
 	sfxinfo_t* LoadSound(sfxinfo_t* sfx);
 	sfxinfo_t* CheckLinks(sfxinfo_t *sfx);
+	int FindLoadedLink(const sfxinfo_t *sfx) const;
+	// The sounds CacheMarkedSounds loads, in the order it loads them (its walk, without loading)
+	void ListSoundsToLoad(TArray<sfxinfo_t*> &list);
 	sfxinfo_t* GetWritableSfx(FSoundID snd)
 	{
 		if ((unsigned)snd.index() >= S_sfx.Size()) return nullptr;
@@ -344,6 +350,8 @@ public:
 
 	// Loads a sound, including any random sounds it might reference.
 	virtual void CacheSound(sfxinfo_t* sfx);
+	// Whether CacheSound loads it at all
+	virtual bool IsCacheable(const sfxinfo_t* sfx) { return true; }
 	void CacheSound(FSoundID sfx) { CacheSound(&S_sfx[sfx.index()]); }
 	void UnloadSound(sfxinfo_t* sfx);
 	void UnloadSound(int sfx)

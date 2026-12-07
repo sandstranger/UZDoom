@@ -78,6 +78,7 @@ class DoomSoundEngine : public SoundEngine
 	FSoundID PickReplacement(FSoundID refid);
 	FSoundID ResolveSound(const void *ent, int type, FSoundID soundid, float &attenuation) override;
 	void CacheSound(sfxinfo_t* sfx) override;
+	bool IsCacheable(const sfxinfo_t* sfx) override;
 	void StopChannel(FSoundChan* chan) override;
 	FSoundID AddSoundLump(const char* logicalname, int lump, int CurrentPitchMask, int resid = -1, int nearlimit = 2) override
 	{
@@ -574,7 +575,12 @@ DEFINE_ACTION_FUNCTION(FSoundHandleStruct, IsPlaying)
 
 void DoomSoundEngine::CacheSound(sfxinfo_t* sfx)
 {
-	if (!(sfx->UserData[0] & SND_PlayerReserve)) SoundEngine::CacheSound(sfx);
+	if (IsCacheable(sfx)) SoundEngine::CacheSound(sfx);
+}
+
+bool DoomSoundEngine::IsCacheable(const sfxinfo_t* sfx)
+{
+	return !(sfx->UserData[0] & SND_PlayerReserve);
 }
 
 //==========================================================================
