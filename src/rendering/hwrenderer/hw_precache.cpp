@@ -88,13 +88,17 @@ static void PrecacheList(FMaterial *gltex, SpriteHits& translations)
 //
 //==========================================================================
 
-static void PrecacheSprite(FGameTexture *tex, SpriteHits &hits)
+static void PrecacheSprite(FGameTexture *tex, SpriteHits &hits, uint64_t *materialNS = nullptr, uint64_t *queueNS = nullptr)
 {
 	int scaleflags = CTF_Expand;
 	if (shouldUpscale(tex, UF_Sprite)) scaleflags |= CTF_Upscale;
 
+	const uint64_t t0 = I_nsTime();
 	FMaterial * gltex = FMaterial::ValidateTexture(tex, scaleflags);
+	const uint64_t t1 = I_nsTime();
 	if (gltex) PrecacheList(gltex, hits);
+	if (materialNS) *materialNS += t1 - t0;
+	if (queueNS) *queueNS += I_nsTime() - t1;
 
 	auto useType = tex->GetUseType();
 	if (useType == ETextureType::Any ||
@@ -169,7 +173,14 @@ void hw_PrecacheTexture(uint8_t *texhitlist, TMap<PClassActor*, bool> &actorhitl
 	const uint64_t startNS = I_nsTime();
 	uint64_t collectNS = 0, actorsNS = 0, markNS = 0, registerNS = 0, texturesNS = 0, endNS = 0;
 	unsigned precachedTextures = 0, precachedSprites = 0, builtModels = 0;
-	if (g_SelacoMode) ETC2Cache::TakeStats();	// (what came before is not this precache's)
+	uint64_t texturePartNS = 0, spriteMaterialNS = 0, spriteQueueNS = 0;
+	if (g_SelacoMode)
+	{
+		// (what came before is not this precache's)
+		ETC2Cache::TakeStats();
+		unsigned c; double m;
+		FTexture::TakeTexBufferStats(c, m);
+	}
 	TMap<FTexture*, bool> allTextures;
 	TArray<FTexture*> layers;
 
@@ -457,11 +468,13 @@ void hw_PrecacheTexture(uint8_t *texhitlist, TMap<PClassActor*, bool> &actorhitl
 			auto gtex = TexMan.GameByIndex(i);
 			if (gtex != nullptr)
 			{
+				const uint64_t t0 = I_nsTime();
 				PrecacheTexture(gtex, texhitlist[i]);
+				texturePartNS += I_nsTime() - t0;
 				if (texhitlist[i] & (FTextureManager::HIT_Wall | FTextureManager::HIT_Flat | FTextureManager::HIT_Sky)) precachedTextures++;
 				if (spritehitlist[i] != nullptr && (*spritehitlist[i]).CountUsed() > 0)
 				{
-					PrecacheSprite(gtex, *spritehitlist[i]);
+					PrecacheSprite(gtex, *spritehitlist[i], &spriteMaterialNS, &spriteQueueNS);
 					precachedSprites++;
 				}
 			}
@@ -500,6 +513,12 @@ void hw_PrecacheTexture(uint8_t *texhitlist, TMap<PClassActor*, bool> &actorhitl
 			"%u textures and %u sprites %.0f ms, precache end %.0f ms, %u models %.0f ms\n",
 			ms(startNS, collectNS), ms(collectNS, actorsNS), ms(actorsNS, markNS), ms(markNS, registerNS),
 			precachedTextures, precachedSprites, ms(registerNS, texturesNS), ms(texturesNS, endNS), builtModels, ms(endNS != 0 ? endNS : markNS, doneNS));
+		unsigned decoded = 0;
+		double decodedMs = 0;
+		FTexture::TakeTexBufferStats(decoded, decodedMs);
+		Printf("  texture precache: the textures %.0f ms, the sprites' materials %.0f ms and queueing %.0f ms (%s), %u images decoded for the GPU %.0f ms\n",
+			texturePartNS / 1e6, spriteMaterialNS / 1e6, spriteQueueNS / 1e6,
+			screen->SupportsBackgroundCache() ? "queued for the texture thread" : "uploaded now", decoded, decodedMs);
 		const ETC2Cache::Stats st = ETC2Cache::TakeStats();
 		Printf("  ETC2 cache: %u from RAM, %u from disk (%.1f MB) and %u missed %.0f ms, %.1f MB hashed %.0f ms, %u transcoded %.0f ms, "
 			"cache folder walked (%u files) %.0f ms\n",

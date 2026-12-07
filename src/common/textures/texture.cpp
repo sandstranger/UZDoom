@@ -22,6 +22,8 @@
 **
 */
 
+#include <atomic>
+#include <chrono>
 #include "printf.h"
 #include "files.h"
 #include "filesystem.h"
@@ -311,8 +313,29 @@ bool FTexture::ProcessData(unsigned char* buffer, int w, int h, bool ispatch)
 //
 //===========================================================================
 
+static std::atomic<uint32_t> TexBufferCount{ 0 };
+static std::atomic<uint64_t> TexBufferNS{ 0 };
+
+void FTexture::TakeTexBufferStats(unsigned &count, double &ms)
+{
+	count = TexBufferCount.exchange(0);
+	ms = TexBufferNS.exchange(0) / 1e6;
+}
+
 FTextureBuffer FTexture::CreateTexBuffer(int translation, int flags)
 {
+	struct Count
+	{
+		uint64_t startNS;
+		bool counted;
+		explicit Count(bool c) : startNS((uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()), counted(c) {}
+		~Count()
+		{
+			if (!counted) return;
+			TexBufferCount++;
+			TexBufferNS += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count() - startNS;
+		}
+	} count(!(flags & CTF_CheckOnly));
 	FTextureBuffer result;
 	if (flags & CTF_Indexed)
 	{

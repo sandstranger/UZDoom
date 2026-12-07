@@ -299,6 +299,8 @@ public:
 
 public:
 	FTextureBuffer CreateTexBuffer(int translation, int flags = 0);
+	// The images CreateTexBuffer decoded (any thread) and the time, since the last call
+	static void TakeTexBufferStats(unsigned &count, double &ms);
 	virtual bool DetermineTranslucency();
 	bool GetTranslucency()
 	{
