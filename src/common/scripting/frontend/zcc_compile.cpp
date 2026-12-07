@@ -29,6 +29,8 @@
 #include "zcc_compile.h"
 #include "printf.h"
 #include "symbols.h"
+#include "selaco.h"
+#include <chrono>
 
 #include <map>
 #include <vector>
@@ -1147,12 +1149,19 @@ void ZCCCompiler::CompileAllConstants()
 		}
 	}
 	bool donesomething = true;
+	// (Selaco mode: the tries counted in the log)
+	auto ms = []() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
+	const double tStart = ms();
+	const unsigned toResolve = constantwork.Size();
+	unsigned tries = 0, passes = 0;
 	// Now go through this list until no more constants can be resolved. The remaining ones will be non-constant values.
 	while (donesomething && constantwork.Size() > 0)
 	{
 		donesomething = false;
+		passes++;
 		for (unsigned i = 0; i < constantwork.Size(); i++)
 		{
+			tries++;
 			if (CompileConstant(&constantwork[i]))
 			{
 				AddConstant(constantwork[i]);
@@ -1167,6 +1176,7 @@ void ZCCCompiler::CompileAllConstants()
 	{
 		Error(constantwork[i].node, "%s is not a constant", FName(constantwork[i].node->NodeName).GetChars());
 	}
+	const double tArrays = ms();
 
 
 	for (auto s : Structs)
@@ -1177,6 +1187,9 @@ void ZCCCompiler::CompileAllConstants()
 	{
 		CompileArrays(c);
 	}
+	if (g_SelacoMode)
+		Printf(TEXTCOLOR_GOLD "    constants: %u to resolve, %u tries in %u passes %.0f ms, static arrays %.0f ms\n",
+			toResolve, tries, passes, tArrays - tStart, ms() - tArrays);
 }
 
 //==========================================================================
@@ -1269,13 +1282,19 @@ bool ZCCCompiler::CompileConstant(ZCC_ConstantWork *work)
 {
 	FCompileContext ctx(OutNamespace, work->cls, false, mVersion);
 	FxExpression *exp = ConvertNode(work->node->Value);
+	// An error makes this try fail: the constant is tried again in the next pass, the unresolved ones are reported
+	// at the end. It used to be thrown (errorout -> I_Error) and caught here; it is counted now (silent mode, the same
+	// tries succeed and fail): unwinding a C++ exception through the Resolve calls took ~0.1 ms or more on 32 bit ARM,
+	// and a constant that names one resolved later fails once per pass (Selaco: 3.5 s of the startup).
+	FScriptPosition::SilentMode = true;
+	FScriptPosition::SilentErrors = 0;
 	try
 	{
-		FScriptPosition::errorout = true;
 		exp = exp->Resolve(ctx);
+		FScriptPosition::SilentMode = false;
+		const bool failed = FScriptPosition::SilentErrors > 0;
 		if (exp == nullptr) return false;
-		FScriptPosition::errorout = false;
-		if (!exp->isConstant())
+		if (failed || !exp->isConstant())
 		{
 			delete exp;
 			return false;
@@ -1287,7 +1306,7 @@ bool ZCCCompiler::CompileConstant(ZCC_ConstantWork *work)
 	catch (...)
 	{
 		// eat the reported error and treat this as a temorary failure. All unresolved contants will be reported at the end.
-		FScriptPosition::errorout = false;
+		FScriptPosition::SilentMode = false;
 		return false;
 	}
 }

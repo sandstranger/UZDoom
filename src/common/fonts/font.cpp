@@ -1531,7 +1531,7 @@ int FFont::GetCharWidth (int code) const
 	//by some of the dependencies.
 	if (IsValidDynamicFont())
 	{
-		return DynamicFontAtlas->GetGlyphs().GetGlyphByCodepoint(code).width  * InvSupersampleFactor;
+		return GetDynamicFontAtlas()->GetGlyphs().GetGlyphByCodepoint(code).width  * InvSupersampleFactor;
 	}
 	else
 	{
@@ -1563,7 +1563,7 @@ bool FFont::CanPrint(const char32_t utf32char) const
 {
 	if (Type == EFontType::Dynamic)
 	{
-		return DynamicFontAtlas->GetFont()->GetGlyphIndex(utf32char);
+		return DynamicGlyphIndex(utf32char);
 	}
 	return false;
 }
@@ -1590,7 +1590,7 @@ bool FFont::CanPrint(const uint8_t *string) const
 		for (auto c : utf32String)
 		{
 			uint32_t codepoint = c;
-			if (!DynamicFontAtlas->GetFont()->GetGlyphIndex(codepoint))
+			if (!DynamicGlyphIndex(codepoint))
 			{
 				return false;
 			}
@@ -1889,8 +1889,6 @@ FFont::FFont(const char *fontname, Trex::Atlas* fontAtlas, const int superSample
 	SpaceWidth     = 0;
 
 	Type = EFontType::Dynamic;
-	DynamicFontAtlas = fontAtlas;
-	DynamicTextShaper = new Trex::TextShaper(*fontAtlas);
 
 	FirstChar = LastChar = 0;
 	Next                 = FirstFont;
@@ -1899,6 +1897,73 @@ FFont::FFont(const char *fontname, Trex::Atlas* fontAtlas, const int superSample
 	FontName             = FName(fontname);
 	Cursor               = '_';
 	noTranslate          = false;
+
+	SetDynamicFontAtlas(fontAtlas, superSampleScale);
+}
+
+FFont::FFont(const char *fontname, int ttfLump, int superSampleScale, int fontHeight)
+{
+	noTranslate    = true;
+	GlobalKerning  = false;
+	SpaceWidth     = 0;
+
+	Type = EFontType::Dynamic;
+
+	FirstChar = LastChar = 0;
+	Next                 = FirstFont;
+	FirstFont            = this;
+	Lump                 = -1;
+	FontName             = FName(fontname);
+	Cursor               = '_';
+	noTranslate          = false;
+
+	DynamicFontLump        = ttfLump;
+	DynamicFontSupersample = superSampleScale;
+	assert(superSampleScale > 0.0);
+	InvSupersampleFactor   = 1.0 / (superSampleScale);
+	FontHeight             = fontHeight;
+}
+
+//==========================================================================
+//
+// FFont :: EnsureDynamicFont
+//
+// Makes the glyph atlas of a dynamic font made with its lump (see DynamicFontLump), as FontFromTTF did at startup.
+//
+//==========================================================================
+
+void FFont::EnsureDynamicFont() const
+{
+	if (DynamicFontLump < 0) return;
+	FFont *self = const_cast<FFont *>(this);
+	const int lump = DynamicFontLump;
+	self->DynamicFontLump = -1;
+	FileSys::FileData data = fileSystem.ReadFile(lump);
+	Trex::Atlas *atlas = new Trex::Atlas(std::span<const uint8_t>(data.bytes(), data.size()), 16 * DynamicFontSupersample,
+		Trex::Charset::Full(), Trex::RenderMode::DEFAULT);
+	self->SetDynamicFontAtlas(atlas, DynamicFontSupersample);
+	DynamicFontFace.reset();	// (the atlas has its own)
+}
+
+// The glyph index of a character (0: the font has none) - from the face alone while the atlas is not made
+uint32_t FFont::DynamicGlyphIndex(uint32_t codepoint) const
+{
+	if (DynamicFontLump >= 0)
+	{
+		if (!DynamicFontFace)
+		{
+			FileSys::FileData data = fileSystem.ReadFile(DynamicFontLump);
+			DynamicFontFace = std::make_shared<Trex::Font>(std::span<const uint8_t>(data.bytes(), data.size()));
+		}
+		return DynamicFontFace->GetGlyphIndex(codepoint);
+	}
+	return GetDynamicFontAtlas()->GetFont()->GetGlyphIndex(codepoint);
+}
+
+void FFont::SetDynamicFontAtlas(Trex::Atlas *fontAtlas, const int superSampleScale)
+{
+	DynamicFontAtlas = fontAtlas;
+	DynamicTextShaper = new Trex::TextShaper(*fontAtlas);
 
 	const Trex::Atlas::Bitmap& trexBitmap = fontAtlas->GetBitmap();
 	FTrexAtlasImageSource* src = new FTrexAtlasImageSource(&trexBitmap, trexBitmap.Width(), trexBitmap.Height());

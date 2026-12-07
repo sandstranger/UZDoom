@@ -196,16 +196,18 @@ public:
 
 	inline bool IsValidDynamicFont() const
 	{
-		return Type == EFontType::Dynamic && DynamicFontAtlas && DynamicFontAtlasTexture;
+		return Type == EFontType::Dynamic && ((DynamicFontAtlas && DynamicFontAtlasTexture) || DynamicFontLump >= 0);
 	}
 
 	inline Trex::Atlas *GetDynamicFontAtlas() const
 	{
+		EnsureDynamicFont();
 		return DynamicFontAtlas;
 	}
 
 	inline FGameTexture* GetDynamicFontAtlasTexture() const
 	{
+		EnsureDynamicFont();
 		return DynamicFontAtlasTexture;
 	}
 
@@ -216,8 +218,12 @@ public:
 
 	inline Trex::TextShaper* GetDynamicTextShaper() const
 	{
+		EnsureDynamicFont();
 		return DynamicTextShaper;
 	}
+
+	// A dynamic (TTF) font whose glyph atlas is made when it is first used (see DynamicFontLump)
+	FFont(const char *fontname, int ttfLump, int superSampleScale, int fontHeight);
 
 	FFont *GetDynamicFontFallbackForChar32(char32_t srcChar) const;
 
@@ -292,6 +298,15 @@ protected:
 	FFont *Next;
 
 	//DYNAMIC FONTS
+	// The atlas of all the glyphs of a TTF font (thousands for the CJK ones: seconds of FreeType rendering and tens of
+	// MB on a phone, for each of the 9 fonts of uzdoom.pk3) is made on first use: until then DynamicFontLump is the
+	// font's lump (-1 once made), the accessors above make it (EnsureDynamicFont).
+	int DynamicFontLump = -1;
+	int DynamicFontSupersample = 1;
+	mutable std::shared_ptr<Trex::Font> DynamicFontFace;	// (before the atlas: the face alone, for DynamicGlyphIndex)
+	void EnsureDynamicFont() const;
+	uint32_t DynamicGlyphIndex(uint32_t codepoint) const;
+	void SetDynamicFontAtlas(Trex::Atlas *fontAtlas, int superSampleScale);
 	Trex::Atlas *DynamicFontAtlas = nullptr;
 	Trex::TextShaper *DynamicTextShaper             = nullptr;
 	FGameTexture *DynamicFontAtlasTexture = nullptr;

@@ -286,6 +286,11 @@ struct FScriptPosition
 	static bool StrictErrors;
 	static int Developer;
 	static bool errorout;
+	// Silent mode (ZCCCompiler::CompileConstant): an error is only counted in SilentErrors - nothing printed or
+	// counted in ErrorCounter, and no message at all after it - and the code goes on as after a printed error.
+	// It replaces errorout's I_Error there: a C++ exception costs a lot on 32 bit ARM.
+	static bool SilentMode;
+	static int SilentErrors;
 	FName FileName;
 	int ScriptLine;
 

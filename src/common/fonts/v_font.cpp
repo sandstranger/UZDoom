@@ -182,7 +182,6 @@ FFont *FontFromTTF(const FileSys::FolderEntry &f)
 	{
 		FileSys::FileData data      = fileSystem.ReadFileFullName(f.name);
 		FString           shortName = fileSystem.GetShortName(f.lumpnum).String;
-		Trex::Charset UZDoomCharSet = Trex::Charset::Full();
 
 		Trex::Font TrexFont = Trex::Font(std::span<const uint8_t>(data.bytes(), data.size()));
 		auto       flags      = TrexFont.face->face_flags;
@@ -192,12 +191,12 @@ FFont *FontFromTTF(const FileSys::FolderEntry &f)
 			throw std::runtime_error("If using a dynamic font, only unicode ttf non-variable fonts are supported.");
 		}
 
-		const int    supersampleScale  = *font_supersamplescale;
-		Trex::Atlas *atlas =
-			new Trex::Atlas(std::span<const uint8_t>(data.bytes(), data.size()), 16 * supersampleScale,
-		                    UZDoomCharSet, Trex::RenderMode::DEFAULT);
-
-		return new FFont(shortName.GetChars(), atlas, supersampleScale);
+		// The atlas of all the glyphs is made when the font is first used (FFont::EnsureDynamicFont): here only its
+		// line height (as the atlas' constructor of FFont works it out, from the face's design units)
+		const int supersampleScale = *font_supersamplescale;
+		const FT_Face face = TrexFont.face;
+		const int height = (16.0 / face->units_per_EM) * (face->ascender - face->descender);
+		return new FFont(shortName.GetChars(), f.lumpnum, supersampleScale, (int)ceil(height));
 	}
 	return nullptr;
 }
@@ -224,6 +223,7 @@ void V_InitCustomFonts()
 	int MinLum = -1, MaxLum = -1;
 
 	//load dynamic fonts
+	const double tTTF = StartupStepMs();
 	std::vector<FileSys::FolderEntry> folderdata;
 	if (fileSystem.GetFilesInFolder("fonts/dynamic/", folderdata, true))
 	{
@@ -236,6 +236,8 @@ void V_InitCustomFonts()
 				fontsWeAdded.push_back(NewFont);
 			}
 		}
+		if (g_SelacoMode)
+			Printf(TEXTCOLOR_GOLD "  fonts: %u TTF fonts %.0f ms (their glyph atlases made on first use)\n", (unsigned)fontsWeAdded.size(), StartupStepMs() - tTTF);
 	}
 
 	while ((llump = fileSystem.FindLump ("FONTDEFS", &lastlump)) != -1)

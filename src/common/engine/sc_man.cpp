@@ -1277,6 +1277,8 @@ int FScriptPosition::WarnCounter;
 int FScriptPosition::Developer;
 bool FScriptPosition::StrictErrors;	// makes all OPTERROR messages real errors.
 bool FScriptPosition::errorout;		// call I_Error instead of printing the error itself.
+bool FScriptPosition::SilentMode;
+int FScriptPosition::SilentErrors;
 
 
 FScriptPosition::FScriptPosition(FString fname, int line)
@@ -1315,6 +1317,12 @@ void FScriptPosition::Message (int severity, const char *message, ...) const
 	if (severity == MSG_OPTERROR)
 	{
 		severity = StrictErrors? MSG_ERROR : MSG_WARNING;
+	}
+	if (SilentMode && severity != MSG_FATAL)
+	{
+		// (what errorout's exception stopped: this error and everything after it)
+		if (severity == MSG_ERROR) SilentErrors++;
+		if (SilentErrors > 0) return;
 	}
 	// This is mainly for catching the error with an exception handler.
 	if (severity == MSG_ERROR && errorout) severity = MSG_FATAL;
