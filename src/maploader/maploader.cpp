@@ -3579,9 +3579,18 @@ void MapLoader::LoadLightmap(MapData *map)
 	{
 		Printf(PRINT_HIGH, "WARNING! Lightmaps are an experimental feature and are subject to change before being finalized. Do not expect this to work as-is in future releases of %s!\n", GAMENAME);
 	}
-	else if (numSubsectors != Level->subsectors.Size())
+	else
 	{
-		Printf(PRINT_HIGH, "LoadLightmap: subsector count for level doesn't match (%d in wad vs %d in engine)\n", (int)numSubsectors, (int)Level->subsectors.Size());
+		// The nodes' subsectors: FixHoles (run before this) appends dummy subsectors (SSECF_HOLE) that close holes ZDBSP
+		// left; the lightmap was baked against the nodes without them, and their indices come after all of the others
+		// (Selaco's SE_01A: 12241 in its ZNODES and its lightmap, one dummy added)
+		unsigned nodeSubsectors = Level->subsectors.Size();
+		while (nodeSubsectors > 0 && (Level->subsectors[nodeSubsectors - 1].flags & SSECF_HOLE))
+			nodeSubsectors--;
+		if (numSubsectors != nodeSubsectors)
+		{
+			Printf(PRINT_HIGH, "LoadLightmap: subsector count for level doesn't match (%d in wad vs %d in engine)\n", (int)numSubsectors, (int)nodeSubsectors);
+		}
 	}
 
 	if (numLightProbes > 0)
