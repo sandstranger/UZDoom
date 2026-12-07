@@ -28,6 +28,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -1805,12 +1806,16 @@ void FFont::LoadTranslations()
 
 	if (count == 0) return;
 	int minlum = 255, maxlum = 0;
+	// Each picture once: the glyphs of a sheet font all have the whole sheet as their picture, which was decoded
+	// again for every glyph (Selaco: 13 sheet fonts loaded by a script's Font array, ~3.5 s of the startup on a phone).
+	// The lowest and highest luminosity of a picture do not change with how often it is looked at.
+	std::unordered_set<FImageSource *> recorded;
 	for (unsigned int i = 0; i < count; i++)
 	{
 		if (Chars[i].OriginalPic)
 		{
 			auto pic = Chars[i].OriginalPic->GetTexture()->GetImage();
-			RecordLuminosity(pic, &minlum, &maxlum);
+			if (recorded.insert(pic).second) RecordLuminosity(pic, &minlum, &maxlum);
 		}
 	}
 

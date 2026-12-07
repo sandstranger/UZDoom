@@ -1282,19 +1282,13 @@ bool ZCCCompiler::CompileConstant(ZCC_ConstantWork *work)
 {
 	FCompileContext ctx(OutNamespace, work->cls, false, mVersion);
 	FxExpression *exp = ConvertNode(work->node->Value);
-	// An error makes this try fail: the constant is tried again in the next pass, the unresolved ones are reported
-	// at the end. It used to be thrown (errorout -> I_Error) and caught here; it is counted now (silent mode, the same
-	// tries succeed and fail): unwinding a C++ exception through the Resolve calls took ~0.1 ms or more on 32 bit ARM,
-	// and a constant that names one resolved later fails once per pass (Selaco: 3.5 s of the startup).
-	FScriptPosition::SilentMode = true;
-	FScriptPosition::SilentErrors = 0;
 	try
 	{
+		FScriptPosition::errorout = true;
 		exp = exp->Resolve(ctx);
-		FScriptPosition::SilentMode = false;
-		const bool failed = FScriptPosition::SilentErrors > 0;
 		if (exp == nullptr) return false;
-		if (failed || !exp->isConstant())
+		FScriptPosition::errorout = false;
+		if (!exp->isConstant())
 		{
 			delete exp;
 			return false;
@@ -1306,7 +1300,7 @@ bool ZCCCompiler::CompileConstant(ZCC_ConstantWork *work)
 	catch (...)
 	{
 		// eat the reported error and treat this as a temorary failure. All unresolved contants will be reported at the end.
-		FScriptPosition::SilentMode = false;
+		FScriptPosition::errorout = false;
 		return false;
 	}
 }
