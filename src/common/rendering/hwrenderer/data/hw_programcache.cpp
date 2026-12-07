@@ -14,6 +14,9 @@
 #include <filesystem>
 #include <system_error>
 #include <atomic>
+#include <algorithm>
+#include <utility>
+#include <vector>
 
 #include "c_cvars.h"
 #include "c_dispatch.h"
@@ -38,6 +41,9 @@ namespace
 	constexpr uint32_t EntryVersion = 1;
 	constexpr uint32_t MaxBinarySize = 16u << 20;		// anything bigger is treated as corruption
 	constexpr size_t MaxRamEntries = 256;
+	// Driver folders kept per namespace: one game can run on the native driver and another on ANGLE with the
+	// same renderer (the same namespace), so the last few stay, only the least recently used beyond them go.
+	constexpr size_t MaxDriverDirectories = 4;
 
 	struct EntryHeader
 	{
@@ -142,7 +148,8 @@ namespace
 		}
 	}
 
-	// Returns <root>/<ns>/<driverhash>, creating it and deleting the directories of other drivers.
+	// Returns <root>/<ns>/<driverhash>, creating it; of the other drivers' directories the MaxDriverDirectories - 1
+	// used last are kept (a directory's time is that of its last use here), older ones deleted.
 	const std::string &DriverDirectory(const char *ns, const char *driver)
 	{
 		SyncDirectory();	// (before any look up: it empties the RAM copies)
@@ -158,14 +165,26 @@ namespace
 		std::filesystem::path dir = nsDir / driverHash.GetChars();
 		std::error_code ec;
 		std::filesystem::create_directories(dir, ec);
+		std::filesystem::last_write_time(dir, std::filesystem::file_time_type::clock::now(), ec);
 
-		// Binaries of another driver can never be loaded again (glProgramBinary would refuse them).
+		// Another driver's binaries only load on that driver (glProgramBinary refuses them elsewhere): kept while
+		// that driver may come back (another game on ANGLE, the other renderer), the oldest dropped.
+		std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>> others;
 		for (std::filesystem::directory_iterator it(nsDir, ec), end; !ec && it != end; it.increment(ec))
 		{
-			if (it->path().filename() != dir.filename())
+			if (it->path().filename() == dir.filename())
+				continue;
+			std::error_code ec2;
+			auto time = std::filesystem::last_write_time(it->path(), ec2);
+			others.push_back({ ec2 ? std::filesystem::file_time_type::min() : time, it->path() });
+		}
+		if (others.size() > MaxDriverDirectories - 1)
+		{
+			std::sort(others.begin(), others.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
+			for (size_t i = MaxDriverDirectories - 1; i < others.size(); i++)
 			{
 				std::error_code ec2;
-				std::filesystem::remove_all(it->path(), ec2);
+				std::filesystem::remove_all(others[i].second, ec2);
 			}
 		}
 		return PreparedDirs[id] = dir.string();
