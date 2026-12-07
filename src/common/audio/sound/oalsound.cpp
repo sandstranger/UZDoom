@@ -23,6 +23,7 @@
 */
 
 #include <functional>
+#include <algorithm>
 #include <chrono>
 
 #include "c_cvars.h"
@@ -654,6 +655,12 @@ void OpenALSoundRenderer::InitAudioFX()
 	if (!EnvSlot)
 		return;
 
+	// Run by the constructor (the device reopened: the definitions are parsed already) and by D_DoomMain after
+	// parsing them at startup: once. Only D_DoomMain's call made them, so a sound reset (changing the output
+	// device) left the device without them.
+	if (EffectDefs.Size() > 0)
+		return;
+
 	for (auto def : AudioFXChannelDefs)
 	{
 		OpenALEffectDef effectDef;
@@ -691,13 +698,13 @@ void OpenALSoundRenderer::InitAudioFX()
 				getALError();
 			}
 
-			alAuxiliaryEffectSloti(cid, AL_EFFECTSLOT_EFFECT, eid);
+			// (the effect is loaded into the slot when a sound uses it: SetAudioFXAttached)
+			effectDef.effects.Push(eid);
 			alAuxiliaryEffectSlotf(cid, AL_EFFECTSLOT_GAIN, effect.gain);
 
 			// Create an 'environment' version of the EffectSlot for reverb
 			ALuint cidEnv;
 			alGenAuxiliaryEffectSlots(1, &cidEnv);
-			alAuxiliaryEffectSloti(cidEnv, AL_EFFECTSLOT_EFFECT, eid);
 			alAuxiliaryEffectSlotf(cidEnv, AL_EFFECTSLOT_GAIN, effect.gain);
 
 			EffectSlots.Push(cidEnv);
@@ -723,10 +730,101 @@ void OpenALSoundRenderer::InitAudioFX()
 		EffectDefs.Push(effectDef);
 	}
 
-	alGenFilters(1, &DryFilter);
-	alFilteri(DryFilter, AL_FILTER_TYPE, AL_FILTER_LOWPASS);
-	alFilterf(DryFilter, AL_LOWPASS_GAIN, 0.0f);
-	alFilterf(DryFilter, AL_LOWPASS_GAINHF, 0.0f);
+	if (!DryFilter)
+	{
+		alGenFilters(1, &DryFilter);
+		alFilteri(DryFilter, AL_FILTER_TYPE, AL_FILTER_LOWPASS);
+		alFilterf(DryFilter, AL_LOWPASS_GAIN, 0.0f);
+		alFilterf(DryFilter, AL_LOWPASS_GAINHF, 0.0f);
+	}
+	getALError();
+}
+
+// Selaco's AUDIOFX effects (pitch shifters, reverbs, distortions, equalizers: 9 effects in 18 slots) were loaded
+// into their slots from the start, and OpenAL runs every slot's effect at every update, whether a sound feeds it
+// or not. On a phone, with a level's sounds on top, the mix no longer fit in an update: the output underran all the
+// time and the sound crackled, until the device was opened again (without the effects: only D_DoomMain made them).
+// A definition's effects are now loaded only while sounds use it, and unloaded a while after the last one stopped
+// (its tail: the longest reverb decay is under a second).
+static constexpr auto AudioFXTailTime = std::chrono::seconds(2);
+// A source tracked but not playing yet (its play is queued) is kept for this long
+static constexpr auto AudioFXStartTime = std::chrono::seconds(1);
+
+// (AudioFXLock held)
+void OpenALSoundRenderer::SetAudioFXAttached(OpenALEffectDef &def, bool attach)
+{
+	for (unsigned i = 0; i < def.effects.Size(); i++)
+	{
+		// effect 0: none, the slot passes nothing and costs (next to) nothing
+		const ALint effect = attach ? (ALint)def.effects[i] : 0;
+		alAuxiliaryEffectSloti(def.effectSlots[i], AL_EFFECTSLOT_EFFECT, effect);
+		alAuxiliaryEffectSloti(def.envEffectSlots[i], AL_EFFECTSLOT_EFFECT, effect);
+	}
+	getALError();
+	def.attached = attach;
+	def.idleSince = std::chrono::steady_clock::now();
+}
+
+// A sound starts on the source, with the effect definition effectID (-1: none). Before it plays: the effect has to
+// be in its slots then.
+void OpenALSoundRenderer::TrackAudioFXSource(int effectID, ALuint source)
+{
+	if (EffectDefs.Size() == 0)
+		return;
+
+	std::lock_guard<std::mutex> lock(AudioFXLock);
+	const auto now = std::chrono::steady_clock::now();
+	for (unsigned i = 0; i < EffectDefs.Size(); i++)
+	{
+		auto &def = EffectDefs[i];
+		auto it = std::find_if(def.sources.begin(), def.sources.end(),
+			[source](const auto &entry) { return entry.first == source; });
+
+		if ((int)i == effectID)
+		{
+			if (it != def.sources.end())
+				it->second = now;
+			else
+				def.sources.emplace_back(source, now);
+			if (!def.attached)
+				SetAudioFXAttached(def, true);
+		}
+		else if (it != def.sources.end())
+		{
+			// the source plays something else now
+			def.sources.erase(it);
+		}
+	}
+}
+
+// Each update (the main thread): unloads the effects no sound used for a while
+void OpenALSoundRenderer::UpdateAudioFX()
+{
+	if (EffectDefs.Size() == 0)
+		return;
+
+	std::lock_guard<std::mutex> lock(AudioFXLock);
+	const auto now = std::chrono::steady_clock::now();
+	for (auto &def : EffectDefs)
+	{
+		if (!def.attached)
+			continue;
+
+		def.sources.erase(std::remove_if(def.sources.begin(), def.sources.end(), [&](const auto &entry) {
+			ALint state = AL_STOPPED;
+			alGetSourcei(entry.first, AL_SOURCE_STATE, &state);
+			if (state == AL_PLAYING || state == AL_PAUSED)
+				return false;
+			// not started yet (queued), or stopped (rewound: AL_INITIAL too)
+			return state != AL_INITIAL || now - entry.second >= AudioFXStartTime;
+		}), def.sources.end());
+
+		if (!def.sources.empty())
+			def.idleSince = now;
+		else if (now - def.idleSince >= AudioFXTailTime)
+			SetAudioFXAttached(def, false);
+	}
+	getALError();
 }
 
 template<typename T>
@@ -1038,6 +1136,10 @@ OpenALSoundRenderer::OpenALSoundRenderer()
 		else for(ALint src : Sources)
 			alSourcei(src, AL_SOURCE_RESAMPLER_SOFT, ridx);
 	}
+
+	// the AUDIOFX effects again when the device is opened again (a sound reset): parsed at startup, they were made
+	// by D_DoomMain only, for the first device
+	InitAudioFX();
 
 	StreamThread = std::thread(std::mem_fn(&OpenALSoundRenderer::BackgroundProc), this);
 	QueueThread = std::thread(std::mem_fn(&OpenALSoundRenderer::BackgroundQueueProc), this);
@@ -1755,7 +1857,10 @@ bool OpenALSoundRenderer::StartSound(OpenALQueueItem &playInfo)
 	}
 
 	// Set effects
-	if (playInfo.effectID >= 0 && playInfo.effectID < (int)EffectDefs.Size() && EffectDefs[playInfo.effectID].effectSlots.Size() > 0 && MaxAuxSends > 1)
+	const bool useEffectDef = playInfo.effectID >= 0 && playInfo.effectID < (int)EffectDefs.Size() && EffectDefs[playInfo.effectID].effectSlots.Size() > 0 && MaxAuxSends > 1;
+	// the definition's effects into their slots before the sound plays (and the source off any other's)
+	TrackAudioFXSource(useEffectDef ? playInfo.effectID : -1, source);
+	if (useEffectDef)
 	{
 		const OpenALEffectDef& effectDef = EffectDefs[playInfo.effectID];
 		alSourcei(source, AL_DIRECT_FILTER, DryFilter);
@@ -1939,7 +2044,10 @@ bool OpenALSoundRenderer::StartSound3D(OpenALQueueItem &playInfo)
 		alSourcei(source, AL_DIRECT_CHANNELS_SOFT, AL_FALSE);
 
 	// Set effects
-	if (playInfo.effectID >= 0 && playInfo.effectID < (int)EffectDefs.Size() && EffectDefs[playInfo.effectID].effectSlots.Size() > 0 && MaxAuxSends > 1)
+	const bool useEffectDef = playInfo.effectID >= 0 && playInfo.effectID < (int)EffectDefs.Size() && EffectDefs[playInfo.effectID].effectSlots.Size() > 0 && MaxAuxSends > 1;
+	// the definition's effects into their slots before the sound plays (and the source off any other's)
+	TrackAudioFXSource(useEffectDef ? playInfo.effectID : -1, source);
+	if (useEffectDef)
 	{
 		const OpenALEffectDef& effectDef = EffectDefs[playInfo.effectID];
 		alSourcei(source, AL_DIRECT_FILTER, DryFilter);
@@ -2489,6 +2597,8 @@ void OpenALSoundRenderer::ResetReverb() {
 void OpenALSoundRenderer::UpdateSounds()
 {
 	alProcessUpdatesSOFT();
+
+	UpdateAudioFX();
 
 	if(ALC.EXT_disconnect)
 	{

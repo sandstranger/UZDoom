@@ -30,6 +30,9 @@
 #include <atomic>
 #include <condition_variable>
 #include <unordered_map>
+#include <vector>
+#include <chrono>
+#include <utility>
 
 #include "i_sound.h"
 #include "s_soundinternal.h"
@@ -75,6 +78,15 @@ struct OpenALEffectDef
 	// We need this because we need one version to play without reverb, and another to go
 	// through the EnvSlot EffectSlot so the reverb gets applied.
 	TArray<ALuint> envEffectSlots;
+
+	// The effect of each slot (the same in both chains). Loaded into the slots only while sounds use them
+	// (OpenALSoundRenderer::TrackAudioFXSource / UpdateAudioFX): OpenAL runs a slot's effect at every update.
+	TArray<ALuint> effects;
+	bool attached = false;
+
+	// Sources started with this effect (and when), that may still be playing; when the last one stopped
+	std::vector<std::pair<ALuint, std::chrono::steady_clock::time_point>> sources;
+	std::chrono::steady_clock::time_point idleSince;
 };
 
 struct OpenALPlayedItem {
@@ -232,6 +244,12 @@ private:
 	void PurgeStoppedSources();
 	static FSoundChan *FindLowestChannel();
 
+	// AUDIOFX effects loaded into their slots only while used (AudioFXLock: sounds start on the play queue's thread)
+	std::mutex AudioFXLock;
+	void SetAudioFXAttached(OpenALEffectDef &def, bool attach);
+	void TrackAudioFXSource(int effectID, ALuint source);
+	void UpdateAudioFX();
+
 	std::thread StreamThread, QueueThread;
 	std::mutex StreamLock, QueueThreadLock;
 	std::condition_variable StreamWake, QueueWake;
@@ -303,7 +321,7 @@ private:
 	float ReverbTransition = 1.0;				// Current transition between reverbs
 
 	// So we can change the volume of 'dry' sounds, so we don't hear both the dry and wet at the same time
-	ALuint DryFilter; 
+	ALuint DryFilter = 0;
 };
 
 #endif // NO_OPENAL
