@@ -85,8 +85,14 @@ namespace
 	};
 	static_assert(sizeof(EtcCacheHeader) == 24, "no padding in the header");
 	const uint32_t CacheVersion = 1;
-	// (a source record: "UZSR". Bump when what an upload by source makes changes in a way its key does not tell)
-	const uint32_t SourceVersion = 1;
+	// (a source record: "UZSR". Bump when what an upload by source makes changes in a way its key does not tell.
+	// 2: the chains keyed on the encoder's revision too, EncoderRevision: the records of 1 name the old chains)
+	const uint32_t SourceVersion = 2;
+	// Bump when the ETC2 the encoder makes of the same data changes: every chain is found by a hash this is part of
+	// (Hash), the old ones are evicted unused. 2: etcpak's indices chosen again against the decoder's clamped values,
+	// pure black and white exact (the app's etcpak: app/src/main/jni/etcpaksources/Etc2ExactIndices.cpp); 1 (not
+	// hashed): etcpak as it is.
+	const uint32_t EncoderRevision = 2;
 	const size_t MaxQueuedJobs = 64;
 	// (each queued write holds a copy of its texture: a level's worth of transcodes must not pile up in memory while
 	// the writer catches up - a 2048 x 2048 chain is 5.3 MB)
@@ -327,7 +333,7 @@ uint64_t ETC2Cache::Hash(const void *bcData, size_t size, int w, int h, int bcFo
 		hash ^= p[i];
 		hash *= 1099511628211ULL;
 	}
-	const int32_t desc[4] = { w, h, bcFormat, mips };
+	const int32_t desc[5] = { w, h, bcFormat, mips, (int32_t)EncoderRevision };
 	const uint8_t *d = (const uint8_t *)desc;
 	for (size_t i = 0; i < sizeof(desc); i++)
 	{
