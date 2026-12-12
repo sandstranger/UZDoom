@@ -258,20 +258,16 @@ namespace Priv
             if (USING_GLES_2) {
                 SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
                 SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
-            } else if (USING_GLES_3) {
-                SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-                SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
             } else {
-                // automatic: GLES 3.0 (no GLES 3.2 path exists any more)
+                // GLES 3 (and automatic): OpenGL ES 3.2 - GLSL ES 3.20, vertex attrib binding, base vertex draws
                 SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-                SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+                SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
             }
         } else {
-            // GL renderer: a GLES 3.0 request; EGL returns the highest compatible version
-            // (3.1/3.2 where available), and devices limited to GLES 3.0 get a context at all.
-            // Features beyond 3.0 are enabled from the version actually created (gl.esversion).
+            // GL renderer: OpenGL ES 3.2 and nothing below it (gl_LoadExtensions refuses less):
+            // GLSL ES 3.20, vertex attrib binding, base vertex draws
             SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-            SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
         }
 #endif
 	}

@@ -1449,6 +1449,15 @@ void GLPPRenderState::CopyToTexture(PPTexture* dst)
 	PPGLTextureBackend* backend = GetGLTexture(dst);
 	GLuint dstTexture = backend->Tex.handle;
 
+	// OpenGL ES 3.2: texture to texture (glCopyImageSubData) - no read frame buffer, no texture binding
+	const PPGLTexture &src = buffers->mPipelineTexture[buffers->mCurrentPipelineTexture];
+	if (gl.esversion > 0 && src.handle != 0 && src.internalFormat == backend->Tex.internalFormat &&
+		dst->Width <= src.Width && dst->Height <= src.Height && dst->Width <= backend->Tex.Width && dst->Height <= backend->Tex.Height)
+	{
+		glCopyImageSubData(src.handle, GL_TEXTURE_2D, 0, 0, 0, 0, dstTexture, GL_TEXTURE_2D, 0, 0, 0, 0, dst->Width, dst->Height, 1);
+		return;
+	}
+
 	GLuint srcFB = buffers->mPipelineFB[buffers->mCurrentPipelineTexture].handle;
 	glBindFramebuffer(GL_READ_FRAMEBUFFER, srcFB);
 

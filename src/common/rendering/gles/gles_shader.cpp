@@ -54,7 +54,7 @@ FString GetGLSLPrecision()
 	// GLSL ES 1.00 fragment shaders only have highp where GL_FRAGMENT_PRECISION_HIGH is defined
 	// (not on e.g. Mali-400): fall back to mediump there. The macro is visible in both stages,
 	// so uniforms shared by the vertex and fragment shader keep matching precisions (a link
-	// requirement in GLSL ES 1.00). GLSL ES 3.00 always has highp.
+	// requirement in GLSL ES 1.00). GLSL ES 3.20 always has highp.
 	FString str = "#if defined(GL_FRAGMENT_PRECISION_HIGH) || __VERSION__ >= 300\n"
 		"precision highp int;\nprecision highp float;\n"
 		"#else\n"
@@ -161,7 +161,7 @@ static bool UseMaterialShaderConverter()
 	if (available < 0)
 	{
 		available = OpenGLRenderer::TryLoadShaderConverter() ? 1 : 0;
-		if (!available) Printf("NG-GL4ES not available: mods' material shaders are used as GLSL ES 3.00 only\n");
+		if (!available) Printf("NG-GL4ES not available: mods' material shaders are used as GLSL ES 3.20 only\n");
 	}
 	return available == 1;
 }
@@ -242,7 +242,7 @@ static bool BuildProgram(GLuint program, const FString &vertexSource, const FStr
 	return status == GL_TRUE;
 }
 
-// GPU instancing (hw_batching.h): GLSL ES 3.00 only, emitted when the flavour asks for it.
+// GPU instancing (hw_batching.h): GLSL ES 3.20 only, emitted when the flavour asks for it.
 static const char *InstancingVertexDecl = R"(
 #ifdef INSTANCING
 in vec4 aInstXform0;
@@ -311,11 +311,11 @@ bool FShader::Load(const char * name, const char * vert_prog_lump_, const char *
 
 	//light_fragprog.Substitute("material_pbr", "material_normal");
 
-	// The light model: GLSL ES 3.00 lights specular and PBR materials by their own models, as the GL
+	// The light model: GLSL ES 3.20 lights specular and PBR materials by their own models, as the GL
 	// renderer does; everything else (and everything with GLSL ES 1.00) by the normal one.
 	if (light_fragprog.Len())
 	{
-		const bool ownModel = gles.essl300 && (light_fragprog.IndexOf("material_pbr") >= 0 || light_fragprog.IndexOf("material_specular") >= 0);
+		const bool ownModel = gles.essl320 && (light_fragprog.IndexOf("material_pbr") >= 0 || light_fragprog.IndexOf("material_specular") >= 0);
 		if (!ownModel)
 			light_fragprog = "shaders_gles/glsl/material_normal.fp";
 	}
@@ -489,8 +489,8 @@ bool FShader::Load(const char * name, const char * vert_prog_lump_, const char *
 	vp_comb << "#line 1\n";
 	fp_comb << "#line 1\n";
 
-#ifdef ANDROID // GLES 3.0: convert the GLSL ES 1.00 sources to GLSL ES 3.00
-	if(gles.essl300)
+#ifdef ANDROID // GLES 3.2: convert the GLSL ES 1.00 sources to GLSL ES 3.20
+	if(gles.essl320)
 	{
 		FString vpcode = GetStringFromLump(vp_lump);
 		FString newvpcode = RemoveLayoutLocationDecl(vpcode, "out");
@@ -511,7 +511,7 @@ bool FShader::Load(const char * name, const char * vert_prog_lump_, const char *
 #endif
 	vp_comb << RemoveLayoutLocationDecl(GetStringFromLump(vp_lump), "out").GetChars() << "\n";
 	fp_comb << RemoveLayoutLocationDecl(GetStringFromLump(fp_lump), "in").GetChars() << "\n";
-#ifdef ANDROID // GLES 3.0: convert the GLSL ES 1.00 sources to GLSL ES 3.00
+#ifdef ANDROID // GLES 3.2: convert the GLSL ES 1.00 sources to GLSL ES 3.20
 	}
 #endif
 	FString placeholder = "\n";
@@ -543,8 +543,8 @@ bool FShader::Load(const char * name, const char * vert_prog_lump_, const char *
 				{
 					int pl_lump = fileSystem.CheckNumForFullName("shaders_gles/glsl/func_defaultmat2.fp", 0);
 					if (pl_lump == -1) I_Error("Unable to load '%s'", "shaders_gles/glsl/func_defaultmat2.fp");
-#ifdef ANDROID // GLES 3.0: convert the GLSL ES 1.00 sources to GLSL ES 3.00
-					if(gles.essl300)
+#ifdef ANDROID // GLES 3.2: convert the GLSL ES 1.00 sources to GLSL ES 3.20
+					if(gles.essl320)
 					{
 						fp_comb << "\n" << GLSL100_to_GLSL300(GetStringFromLump(pl_lump), 1);
 					}
@@ -556,8 +556,8 @@ bool FShader::Load(const char * name, const char * vert_prog_lump_, const char *
 				{
 					int pl_lump = fileSystem.CheckNumForFullName("shaders_gles/glsl/func_defaultmat.fp", 0);
 					if (pl_lump == -1) I_Error("Unable to load '%s'", "shaders_gles/glsl/func_defaultmat.fp");
-#ifdef ANDROID // GLES 3.0: convert the GLSL ES 1.00 sources to GLSL ES 3.00
-					if(gles.essl300)
+#ifdef ANDROID // GLES 3.2: convert the GLSL ES 1.00 sources to GLSL ES 3.20
+					if(gles.essl320)
 					{
 						fp_comb << "\n" << GLSL100_to_GLSL300(GetStringFromLump(pl_lump), 1);
 					}
@@ -582,8 +582,8 @@ bool FShader::Load(const char * name, const char * vert_prog_lump_, const char *
 				}
 			}
 
-#ifdef ANDROID // GLES 3.0: convert the GLSL ES 1.00 sources to GLSL ES 3.00
-			if(gles.essl300)
+#ifdef ANDROID // GLES 3.2: convert the GLSL ES 1.00 sources to GLSL ES 3.20
+			if(gles.essl320)
 			{
 				fp_comb << GLSL100_to_GLSL300(RemoveLegacyUserUniforms(pp_data).GetChars(), 1);
 			}
@@ -596,8 +596,8 @@ bool FShader::Load(const char * name, const char * vert_prog_lump_, const char *
 			{
 				int pl_lump = fileSystem.CheckNumForFullName("shaders_gles/glsl/func_defaultlight.fp", 0);
 				if (pl_lump == -1) I_Error("Unable to load '%s'", "shaders_gles/glsl/func_defaultlight.fp");
-#ifdef ANDROID // GLES 3.0: convert the GLSL ES 1.00 sources to GLSL ES 3.00
-				if(gles.essl300)
+#ifdef ANDROID // GLES 3.2: convert the GLSL ES 1.00 sources to GLSL ES 3.20
+				if(gles.essl320)
 				{
 					fp_comb << "\n" << GLSL100_to_GLSL300(GetStringFromLump(pl_lump), 1);
 				}
@@ -616,8 +616,8 @@ bool FShader::Load(const char * name, const char * vert_prog_lump_, const char *
 		else
 		{
 			// Proc_prog_lump is not a lump name but the source itself (from generated shaders)
-#ifdef ANDROID // GLES 3.0: convert the GLSL ES 1.00 sources to GLSL ES 3.00
-			if(gles.essl300)
+#ifdef ANDROID // GLES 3.2: convert the GLSL ES 1.00 sources to GLSL ES 3.20
+			if(gles.essl320)
 			{
 				fp_comb << GLSL100_to_GLSL300(proc_prog_lump.GetChars() + 1, 1);
 			}
@@ -626,8 +626,8 @@ bool FShader::Load(const char * name, const char * vert_prog_lump_, const char *
 			fp_comb << proc_prog_lump.GetChars() + 1;
 		}
 	}
-#ifdef ANDROID // GLES 3.0: convert the GLSL ES 1.00 sources to GLSL ES 3.00
-	if(gles.essl300)
+#ifdef ANDROID // GLES 3.2: convert the GLSL ES 1.00 sources to GLSL ES 3.20
+	if(gles.essl320)
 	{
 		fp_comb << GLSL100_to_GLSL300(placeholder, 1);
 	}
@@ -681,7 +681,7 @@ bool FShader::Load(const char * name, const char * vert_prog_lump_, const char *
 
 #ifdef ANDROID
 		// A mod's shader written for the GL renderer's desktop GLSL (implicit conversions and the
-		// like) that the driver refuses as GLSL ES 3.00: GLSL -> SPIR-V -> GLSL ES 3.00 by NG-GL4ES,
+		// like) that the driver refuses as GLSL ES 3.20: GLSL -> SPIR-V -> GLSL ES 3.20 by NG-GL4ES,
 		// as the GL renderer builds all of its shaders. The vertex shader is the built-in one.
 		if (!linked && mUserShader && UseMaterialShaderConverter())
 		{
@@ -906,7 +906,7 @@ static FString VariantConfig(const ShaderFlavourData &flavour)
 	variantConfig.AppendFormat("#define DEF_PALETTE_INTERPOLATE %d\n", flavour.paletteInterpolate);
 	variantConfig.AppendFormat("#define DEF_LIGHT_BLEND_MODE %d\n", flavour.lightBlendMode);
 	variantConfig.AppendFormat("#define DEF_VANILLA_LIGHTING %d\n", flavour.vanillaLighting);
-	if (flavour.instancing && gles.essl300)
+	if (flavour.instancing && gles.essl320)
 		variantConfig << "#define INSTANCING\n" << (flavour.instancing == 1 ? "#define INSTANCED_QUADS\n" : (flavour.instancing == 2 ? "#define INSTANCED_MODELS\n" : "#define INSTANCED_WALLS\n"));
 	if (flavour.lightmaps)
 		variantConfig << "#define LIGHTMAPS\n" << (gles.lightmapArrays ? "#define LIGHTMAP_ARRAY\n" : "");
@@ -1182,9 +1182,9 @@ void FShaderCollection::CompileShaders(EPassType passType)
 		}
 	}
 
-	// Mods' material shaders (GLDEFS): GLES 3.0 mode only (gl_customshader is off otherwise, see
+	// Mods' material shaders (GLDEFS): GLES 3.2 mode only (gl_customshader is off otherwise, see
 	// gles_system.cpp). The indices from FIRST_USER_SHADER on are theirs, as with GL.
-	if (gles.essl300 && gl_customshader)
+	if (gles.essl320 && gl_customshader)
 	{
 		for(unsigned i = 0; i < usershaders.Size(); i++)
 		{

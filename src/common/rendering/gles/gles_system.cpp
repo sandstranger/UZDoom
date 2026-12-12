@@ -225,7 +225,7 @@ namespace OpenGLESRenderer
 		Printf("GL Version parsed = %f\n", glVersion);
 
 		gles.flags = RFL_NO_CLIP_PLANES;
-		gles.essl300 = false;
+		gles.essl320 = false;
 
 		gles.useMappedBuffers = gles_use_mapped_buffer;
 		gles.forceGLSLv100 = gles_force_glsl_v100;
@@ -266,22 +266,22 @@ namespace OpenGLESRenderer
 		} else {
 			if (USING_GLES_2)
 				gles.glesMode = GLES_MODE_OGL2; // GLES 2.0 context, GLSL ES 1.00
-			else if (gles.esVersion >= 300)
-				gles.glesMode = GLES_MODE_GLES3; // GLES 3.0 context, GLSL ES 3.00
+			else if (gles.esVersion >= 320)
+				gles.glesMode = GLES_MODE_GLES3; // GLES 3.2 context, GLSL ES 3.20
 			else
 			{
-				Printf("OpenGL ES 3.0 requested but the context is %s: using the OpenGL ES 2.0 path\n", glVersionStr);
+				Printf("OpenGL ES 3.2 requested but the context is %s: using the OpenGL ES 2.0 path\n", glVersionStr);
 				gles.glesMode = GLES_MODE_OGL2;
 			}
 		}
-		if (USING_GLES_AUTO && gles.esVersion >= 300)
+		if (USING_GLES_AUTO && gles.esVersion >= 320)
 			gles.glesMode = GLES_MODE_GLES3;
 #endif
 
 		gles.nv_vram_ext = CheckExtension("GL_NVX_gpu_memory_info");
 		gles.ati_vram_ext = CheckExtension("GL_ATI_meminfo");
 
-		// Compressed texture formats. ETC2 only on the GLES 3.0 path (and desktop GL 3.3+ with ES3 compatibility):
+		// Compressed texture formats. ETC2 only on the GLES 3.2 path (and desktop GL 3.3+ with ES3 compatibility):
 		// the GLES 2.0 path uses GLES 2.0 features only, the BC images it cannot take as they are get decoded.
 		// (ANGLE's S3TC: GL_EXT_texture_compression_dxt1 and GL_ANGLE_texture_compression_dxt5, the same formats - see
 		// gl_interface.cpp)
@@ -341,11 +341,11 @@ namespace OpenGLESRenderer
 		{
 			Printf("GLES choosing mode: GLES_MODE_GLES3\n");
 
-			// OpenGL ES 3.0: the GLSL ES 1.00 sources are converted to GLSL ES 3.00. Packed
+			// OpenGL ES 3.2: the GLSL ES 1.00 sources are converted to GLSL ES 3.20. Packed
 			// depth/stencil and NPOT textures with mipmaps and repeat are core, independent of
-			// the OES extension strings. Nothing beyond GLES 3.0 is used on 3.1/3.2 contexts.
-			gles.shaderVersionString = "300 es";
-			gles.essl300 = true;
+			// the OES extension strings.
+			gles.shaderVersionString = "320 es";
+			gles.essl320 = true;
 			gles.depthStencilAvailable = true;
 			gles.npotAvailable = true;
 			gles.depthClampAvailable = CheckExtension("GL_EXT_depth_clamp");
@@ -357,7 +357,7 @@ namespace OpenGLESRenderer
 		const bool es3 = gles.glesMode == GLES_MODE_GLES3;
 		const bool core3 = es3 || gles.glesMode == GLES_MODE_OGL3;
 
-		// Mods' material shaders (GLDEFS) are written for the GL renderer's GLSL: GLSL ES 3.00 can
+		// Mods' material shaders (GLDEFS) are written for the GL renderer's GLSL: GLSL ES 3.20 can
 		// take them (with NG-GL4ES converting what the driver refuses), GLSL ES 1.00 cannot.
 		if (!es3) gl_customshader = false;
 		gles.bgraTextures = CheckExtension("GL_EXT_texture_format_BGRA8888");
@@ -371,6 +371,11 @@ namespace OpenGLESRenderer
 			gles.bufferStorage = gles.pBufferStorage != nullptr;
 		}
 		gles.integerAttribs = core3 && glVertexAttribIPointer;
+		// GLES 3.2: the vertex layouts' formats stay in the vertex array object, a buffer switch is one glBindVertexBuffer
+		gles.attribBinding = es3 && glVertexAttribFormat && glVertexAttribIFormat && glVertexAttribBinding && glBindVertexBuffer &&
+			glVertexBindingDivisor;
+		if (es3 && !gles.attribBinding)
+			I_FatalError("OpenGL ES 3.2 context without its vertex attrib binding entry points\n");
 
 		// Selaco's lightmaps: on the last units (the material layers have 0-11: 'tex' and texture2..texture12)
 		{
@@ -491,7 +496,7 @@ namespace OpenGLESRenderer
 		}
 		if (gles.maxSamples < 2) gles.msaaRenderbuffers = false, gles.maxSamples = 0;
 
-		// Post-process render targets (GLES 3.0 mode): the float formats that can be rendered to
+		// Post-process render targets (GLES 3.2 mode): the float formats that can be rendered to
 		// (core in GLES 3.2) and filtered.
 		gles.colorbuffer32f = es3 && (gles.esVersion >= 320 || CheckExtension("GL_EXT_color_buffer_float"));
 		gles.colorbuffer16f = es3 && (gles.colorbuffer32f || CheckExtension("GL_EXT_color_buffer_half_float"));

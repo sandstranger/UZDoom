@@ -102,8 +102,8 @@ static void InitContext()
 
 //==========================================================================
 //
-// OpenGL ES context (Android): the renderer uses the GLES 3.0 feature set,
-// whatever version the driver created. Everything optional is taken from the
+// OpenGL ES context (Android): the renderer needs and uses the GLES 3.2
+// feature set. Everything optional is taken from the
 // extension list and the entry points actually present - no desktop version is
 // substituted.
 //
@@ -144,17 +144,17 @@ static int MaxSceneRenderbufferSamples()
 static void LoadESCapabilities()
 {
 	int v = 0;
-	if (gl.esphysical < 300)
-		I_FatalError("The OpenGL renderer needs OpenGL ES 3.0 (context: %s).\n", (const char *)glGetString(GL_VERSION));
+	if (gl.esphysical < 320)
+		I_FatalError("The OpenGL renderer needs OpenGL ES 3.2 (context: %s).\n", (const char *)glGetString(GL_VERSION));
 
-	gl.esversion = 300;
+	gl.esversion = 320;
 	realglversion = gl.esphysical / 100.0;
 
-	// Dialect of the engine's GLSL sources that is converted to GLSL ES 3.00: the uniform
+	// Dialect of the engine's GLSL sources that is converted to GLSL ES 3.20: the uniform
 	// buffer light/bone path (no shader storage), sampler bindings assigned from C++.
 	gl.glslversion = 3.31f;
 
-	// GLES 3.0 has no gl_ClipDistance; glInvalidateFramebuffer is core.
+	// GLES 3.2 has no gl_ClipDistance (only EXT_clip_cull_distance); glInvalidateFramebuffer is core.
 	gl.flags |= RFL_NO_CLIP_PLANES | RFL_INVALIDATE_BUFFER;
 	if (CheckExtension("GL_KHR_debug")) gl.flags |= RFL_DEBUG;
 
@@ -220,7 +220,7 @@ static void LoadESCapabilities()
 	glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
 	bindless = false;
 
-	Printf("OpenGL ES %d.%d context%s, renderer limited to GLES 3.0; float16 targets %s, float32 targets %s, float32 filtering %s, MSAA render-to-texture %s (max %d), MSAA renderbuffers max %d\n",
+	Printf("OpenGL ES %d.%d context%s, GLES 3.2 renderer; float16 targets %s, float32 targets %s, float32 filtering %s, MSAA render-to-texture %s (max %d), MSAA renderbuffers max %d\n",
 		gl.esphysical / 100, (gl.esphysical / 10) % 10, gl.angle ? " (ANGLE)" : "", gl.colorbuffer16f ? "yes" : "no", gl.colorbuffer32f ? "yes" : "no", gl.floatlinear ? "yes" : "no",
 		gl.msrtt == 1 ? "EXT" : gl.msrtt == 2 ? "IMG" : "no", gl.msrttMaxSamples, gl.msaaMaxSamples);
 	Printf("Dynamic buffers: %s, written ranges flushed explicitly\n", gl.bufferstorage ? "persistently mapped (EXT_buffer_storage)" : "mapped per use");

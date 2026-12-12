@@ -91,6 +91,8 @@ void FGLRenderer::Initialize(int width, int height)
 	glGenVertexArrays(1, &mVAOID);
 	glBindVertexArray(mVAOID);
 	FGLDebug::LabelObject(GL_VERTEX_ARRAY, mVAOID, "FGLRenderer.mVAOID");
+	// OpenGL ES 3.2: the vertex array object holds no attribute format yet
+	if (gl.esversion > 0) GLVertexBuffer::ResetBindingState();
 
 	mFBID = 0;
 	mOldFBID = 0;

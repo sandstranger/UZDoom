@@ -27,6 +27,7 @@
 #include "gles_renderstate.h"
 #include "v_video.h"
 #include "flatvertices.h"
+#include "hw_batching.h"
 
 namespace OpenGLESRenderer
 {
@@ -390,9 +391,117 @@ void GLVertexBuffer::SetFormat(int numBindingPoints, int numAttributes, size_t s
 	}
 }
 
-void GLVertexBuffer::Bind(int *offsets)
+GLVertexBuffer::GLVertexBufferAttribute GLVertexBuffer::sFormatted[VATTR_MAX];
+bool GLVertexBuffer::sFormattedValid = false;
+bool GLVertexBuffer::sColorTaken = false;
+bool GLVertexBuffer::sInstanceFormatsSet = false;
+
+void GLVertexBuffer::ResetBindingState()
+{
+	sFormattedValid = false;
+	sColorTaken = false;
+	sInstanceFormatsSet = false;
+}
+
+// One attribute's format and binding point (GLES 3.2 vertex attrib binding), or off: a disabled attribute reads
+// the current value glVertexAttrib4f set
+static void GLES32_SetVertexAttribute(int i, int size, int format, bool normalize, bool integerType, int offset, int bindingpoint)
+{
+	if (size == 0)
+	{
+		glDisableVertexAttribArray(i);
+		return;
+	}
+	glEnableVertexAttribArray(i);
+	if (!integerType)
+		glVertexAttribFormat(i, size, format, normalize, offset);
+	else
+		glVertexAttribIFormat(i, size, format, offset);
+	glVertexAttribBinding(i, bindingpoint);
+}
+
+void GLVertexBuffer::RestoreColorAttribute()
+{
+	if (!sColorTaken) return;
+	const auto &color = sFormatted[VATTR_COLOR];
+	GLES32_SetVertexAttribute(VATTR_COLOR, color.size, color.format, color.normalize, color.integerType, color.offset, color.bindingpoint);
+	sColorTaken = false;
+}
+
+void GLVertexBuffer::InstanceStreamGone()
+{
+	if (sInstanceFormatsSet)
+	{
+		for (GLuint loc = VATTR_INSTANCE0; loc <= VATTR_INSTANCE_LAST; loc++) glDisableVertexAttribArray(loc);
+		sInstanceFormatsSet = false;
+	}
+	RestoreColorAttribute();
+}
+
+void GLVertexBuffer::BindInstances(unsigned int buffer, size_t offset, size_t stride, size_t colorOffset)
+{
+	if (!sInstanceFormatsSet)
+	{
+		// FInstanceGPU: xform rows 9..12, lightAttr 13, dynLight 14 (vec4), the colours 15 (uvec4); kept enabled - the
+		// shaders of the regular draws have no attributes at these locations
+		for (GLuint loc = VATTR_INSTANCE0; loc <= VATTR_INSTANCE_LAST; loc++)
+		{
+			const GLuint field = (GLuint)(offsetof(FInstanceGPU, xform) + (loc - VATTR_INSTANCE0) * 4 * sizeof(float));
+			if (loc == VATTR_INSTANCE_LIGHT)
+				glVertexAttribFormat(loc, 4, GL_FLOAT, GL_FALSE, (GLuint)offsetof(FInstanceGPU, lightAttr));
+			else if (loc == VATTR_INSTANCE_DYNLIGHT)
+				glVertexAttribFormat(loc, 4, GL_FLOAT, GL_FALSE, (GLuint)offsetof(FInstanceGPU, dynLight));
+			else if (loc == VATTR_INSTANCE_COLORS)
+				glVertexAttribIFormat(loc, 4, GL_UNSIGNED_INT, (GLuint)offsetof(FInstanceGPU, objectColor));
+			else
+				glVertexAttribFormat(loc, 4, GL_FLOAT, GL_FALSE, field);
+			glVertexAttribBinding(loc, GLES32_INSTANCE_BINDING);
+			glEnableVertexAttribArray(loc);
+		}
+		glVertexBindingDivisor(GLES32_INSTANCE_BINDING, 1);
+		sInstanceFormatsSet = true;
+	}
+	if (!sColorTaken)
+	{
+		glVertexAttribFormat(VATTR_COLOR, 4, GL_FLOAT, GL_FALSE, (GLuint)colorOffset);
+		glVertexAttribBinding(VATTR_COLOR, GLES32_INSTANCE_BINDING);
+		glEnableVertexAttribArray(VATTR_COLOR);
+		sColorTaken = true;
+	}
+	glBindVertexBuffer(GLES32_INSTANCE_BINDING, buffer, (GLintptr)offset, (GLsizei)stride);
+}
+
+void GLVertexBuffer::Bind(int *offsets, bool forInstances)
 {
 	int i = 0;
+
+	if (gles.attribBinding)
+	{
+		// GLES 3.2: the attributes' formats only when another layout is in place (vertex attrib binding), then a
+		// glBindVertexBuffer for each binding point - a model frame's interpolation offsets change no format, where
+		// every attribute was pointed again before
+		if (!sFormattedValid || memcmp(sFormatted, mAttributeInfo, sizeof(mAttributeInfo)) != 0)
+		{
+			for (auto &attrinf : mAttributeInfo)
+			{
+				GLES32_SetVertexAttribute(i, attrinf.size, attrinf.format, attrinf.normalize, attrinf.integerType, attrinf.offset, attrinf.bindingpoint);
+				i++;
+			}
+			memcpy(sFormatted, mAttributeInfo, sizeof(mAttributeInfo));
+			sFormattedValid = true;
+			sColorTaken = false;
+		}
+		else if (!forInstances)
+		{
+			RestoreColorAttribute();
+		}
+		for (int bp = 0; bp < mNumBindingPoints; bp++)
+		{
+			const size_t ofs = offsets == nullptr ? 0 : mStride * offsets[bp];
+			glBindVertexBuffer(bp, mBufferId, (GLintptr)ofs, (GLsizei)mStride);
+		}
+		return;
+	}
 
 	// This is what gets called from RenderState.Apply. It shouldn't be called anywhere else if the render state is in use
 	GLBuffer::Bind();

@@ -304,12 +304,12 @@ FString FShaderProgram::PatchShader(ShaderType type, const FString &code, const 
 
 	int shaderVersion = min((int)round(gl.glslversion * 10) * 10, maxGlslVersion);
 #ifdef ANDROID
-	// Both conversions end in GLSL ES 3.00 (TARGET_ESSL300 keeps GLSL ES 3.10 features out of
-	// the sources that check __VERSION__, which is 410 on the SPIR-V path).
+	// Both conversions end in GLSL ES 3.20, which has textureGather and the rest of GLSL ES 3.10
+	// (exposureaverage.fp takes its textureGather branch on the SPIR-V path, __VERSION__ 410).
 	if (gEnableSpirvCross) {
-		patchedCode.AppendFormat("#version 410\n#define NO_CLIPDISTANCE_SUPPORT\n#define TARGET_ESSL300\n");
+		patchedCode.AppendFormat("#version 410\n#define NO_CLIPDISTANCE_SUPPORT\n");
 	} else{
-		patchedCode.AppendFormat("#version 300 es\n#define NO_CLIPDISTANCE_SUPPORT\n#define TARGET_ESSL300\n");
+		patchedCode.AppendFormat("#version 320 es\n#define NO_CLIPDISTANCE_SUPPORT\n");
 	}
 #else
 	patchedCode.AppendFormat("#version %d\n", shaderVersion);

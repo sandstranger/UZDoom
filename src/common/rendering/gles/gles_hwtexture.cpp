@@ -241,7 +241,7 @@ unsigned int FHardwareTexture::CreateTexture(unsigned char * buffer, int w, int 
 		}
 	}
 
-	// Forced ETC2 on the GLES 3.0 path (setForceETC2Textures, on by default; desktop GL: gl_texture_etc2_transcode 1):
+	// Forced ETC2 on the GLES 3.2 path (setForceETC2Textures, on by default; desktop GL: gl_texture_etc2_transcode 1):
 	// the textures with data (not the copies and render targets, the 1 byte ones, Selaco's lightmaps) as ETC2 RGBA8
 	// EAC, a quarter of the memory, with mip levels built on the CPU (glGenerateMipmap takes no compressed textures)
 	int etc2Levels = 0;
@@ -340,7 +340,7 @@ unsigned int FHardwareTexture::CreateTexture(unsigned char * buffer, int w, int 
 //===========================================================================
 //
 // Selaco's compressed lightmaps (BC7, one level): as they are where the GPU has BPTC, else transcoded to
-// ETC2 RGBA8 EAC on the GLES 3.0 path (through the ETC2 cache), else (the GLES 2.0 path) decoded to RGBA.
+// ETC2 RGBA8 EAC on the GLES 3.2 path (through the ETC2 cache), else (the GLES 2.0 path) decoded to RGBA.
 // Sampled with the material samplers: one level that is complete for any filter (GL_TEXTURE_MAX_LEVEL 0);
 // the decoded ones get mipmaps, the GLES 2.0 path has no other way to be complete for a mipmap filter.
 //
@@ -515,7 +515,7 @@ void FHardwareTexture::BindToFrameBuffer(int width, int height)
 //===========================================================================
 //
 // A GPU only image (DDS: BC1 / BC3 / BC7 - Selaco's textures): uploaded as it is where the GPU has its format;
-// else, on the GLES 3.0 path, transcoded to ETC2 (etcpak; made once, then taken from the ETC2 cache). Returns
+// else, on the GLES 3.2 path, transcoded to ETC2 (etcpak; made once, then taken from the ETC2 cache). Returns
 // false for the rest (the GLES 2.0 path without the format): they go through the CPU, decoded to RGBA.
 //
 //===========================================================================

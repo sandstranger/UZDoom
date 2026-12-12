@@ -76,9 +76,9 @@ namespace OpenGLRenderer
 
 #if ANDROID
     // Desktop GLSL fed to NG-GL4ES (SPIRV-Cross) and the GLSL ES version it must emit (part of
-    // the program cache key). The Android GL renderer is a GLES 3.0 renderer: GLSL ES 3.00 only.
+    // the program cache key). The Android GL renderer is a GLES 3.2 renderer: GLSL ES 3.20.
     constexpr int NGGL4ES_SOURCE_GLSL = 410;
-    constexpr int NGGL4ES_TARGET_ESSL = 300;
+    constexpr int NGGL4ES_TARGET_ESSL = 320;
     int NGGL4ESTargetESSL()
     {
         return NGGL4ES_TARGET_ESSL;
@@ -712,7 +712,7 @@ bool FShader::Load(const char * name, const char * vert_prog_lump, const char * 
 		pre_placeholder << "#version 410\n";
 	}
 	else {
-		pre_placeholder << "#version 300 es\n";
+		pre_placeholder << "#version 320 es\n";
 		// ES fragment shaders have no default float precision, and the ViewpointUBO block below is the first
 		// thing that needs one: without this Mali rejects every fragment shader
 		// ("S0032: no default precision defined for member 'ProjectionMatrix'").

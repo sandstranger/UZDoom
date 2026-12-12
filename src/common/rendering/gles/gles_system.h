@@ -108,7 +108,7 @@ namespace OpenGLESRenderer
 		GLES_MODE_GLES = 0,
 		GLES_MODE_OGL2 = 1,
 		GLES_MODE_OGL3 = 2,		// desktop OpenGL 3.3+
-		GLES_MODE_GLES3 = 3,	// OpenGL ES 3.0 context (Android), GLSL ES 3.00
+		GLES_MODE_GLES3 = 3,	// OpenGL ES 3.2 context (Android), GLSL ES 3.20
 	};
 
 	struct RenderContextGLES
@@ -129,13 +129,13 @@ namespace OpenGLESRenderer
 		char* modelstring;
 		bool nv_vram_ext;
 		bool ati_vram_ext;
-		bool essl300;	// shaders are converted to GLSL ES 3.00 (GLES 3.0 contexts on Android)
+		bool essl320;	// shaders are converted to GLSL ES 3.20 (the GLES 3.2 mode on Android)
 
 		// Capability table of the context actually created (not of the requested mode)
 		int esVersion;			// 200, 300, 310, 320 for OpenGL ES contexts, 0 for desktop GL
 		bool bgraTextures;		// EXT_texture_format_BGRA8888
 		// Compressed textures (the BC images of DDS): kept as they are where the GPU has the format (S3TC: BC1/BC3,
-		// BPTC: BC7), else transcoded to ETC2 on the GLES 3.0 path, else decoded (the GLES 2.0 path)
+		// BPTC: BC7), else transcoded to ETC2 on the GLES 3.2 path, else decoded (the GLES 2.0 path)
 		bool s3tcTextures;
 		bool s3tcSRGBTextures;
 		bool bptcTextures;
@@ -148,9 +148,10 @@ namespace OpenGLESRenderer
 		int lightmapUnitCount;
 		bool textureSwizzle;	// GL_TEXTURE_SWIZZLE_* (GLES 3.0 / desktop GL 3.3)
 		bool syncObjects;		// glFenceSync & co (GLES 3.0 / desktop GL 3.2)
-		bool bufferStorage;		// GL_EXT_buffer_storage, GLES 3.0 mode: persistent mappings (used non-coherent, explicitly flushed)
+		bool bufferStorage;		// GL_EXT_buffer_storage, GLES 3.2 mode: persistent mappings (used non-coherent, explicitly flushed)
 		void *pBufferStorage;	// glBufferStorageEXT
 		bool integerAttribs;	// glVertexAttribIPointer (GLES 3.0 / desktop GL 3.0)
+		bool attribBinding;		// GLES 3.2 mode: vertex attrib binding (glVertexAttribFormat/glBindVertexBuffer/glVertexBindingDivisor)
 		bool invalidateFramebuffer;	// glInvalidateFramebuffer (GLES 3.0)
 		void *pDiscardFramebuffer;	// glDiscardFramebufferEXT (GLES 2.0 + EXT_discard_framebuffer)
 		bool programBinaryOES;	// GLES 2.0 path + GL_OES_get_program_binary: glProgramBinary/glGetProgramBinary are the OES ones
@@ -164,7 +165,7 @@ namespace OpenGLESRenderer
 		void *pBlitFramebuffer;
 		bool angle;				// the driver is ANGLE (GL_RENDERER names it)
 		int maxSamples;			// multisampled renderbuffers: highest count RGBA8 and depth/stencil both support
-		// Post-process render targets (GLES 3.0 mode)
+		// Post-process render targets (GLES 3.2 mode)
 		bool colorbuffer16f;	// R16F/RG16F/RGBA16F are color-renderable (EXT_color_buffer_half_float/_float)
 		bool colorbuffer32f;	// R32F/RG32F/RGBA32F/R11F_G11F_B10F are color-renderable (EXT_color_buffer_float)
 		bool floatlinear;		// 32-bit float textures can be sampled with linear filtering (OES_texture_float_linear)

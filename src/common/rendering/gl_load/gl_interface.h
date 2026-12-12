@@ -33,9 +33,9 @@ struct RenderContext
 	unsigned int uniformblockalignment;
 	float glslversion;
 	// OpenGL ES (Android): the context the driver created and the feature level the renderer uses.
-	// The renderer is held to GLES 3.0 (esversion 300) even on a 3.1/3.2 context.
-	int esphysical;		// e.g. 300, 310, 320; 0 on desktop GL
-	int esversion;		// 300 on GLES, 0 on desktop GL
+	// The renderer needs GLES 3.2 (esversion 320): vertex attrib binding, base vertex draws, GLSL ES 3.20.
+	int esphysical;		// e.g. 320; 0 on desktop GL
+	int esversion;		// 320 on GLES, 0 on desktop GL
 	// Capability table (desktop GL: all true / not applicable)
 	bool floatlinear;		// 32-bit float textures can be sampled with linear filtering
 	bool bgra;				// BGRA uploads (EXT_texture_format_BGRA8888 on GLES; desktop: always)

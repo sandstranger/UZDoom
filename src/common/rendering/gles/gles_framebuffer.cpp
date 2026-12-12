@@ -118,6 +118,7 @@ void OpenGLFrameBuffer::InitializeState()
 	mPipelineType = 1;
 
 	InitGLES();
+	GLVertexBuffer::ResetBindingState();	// GLES 3.2 mode: the new context's vertex array object holds no formats yet
 
 	// Move some state to the framebuffer object for easier access.
 	hwcaps = gles.flags;
@@ -581,7 +582,7 @@ void OpenGLFrameBuffer::PostProcessScene(bool swscene, int fixedcm, float flash,
 	GLRenderer->PostProcessScene(fixedcm, flash, afterBloomDrawEndScene2D);
 }
 
-// Menu background blur: a post-process effect (GLES 3.0 with gles_postprocess)
+// Menu background blur: a post-process effect (GLES 3.2 with gles_postprocess)
 void OpenGLFrameBuffer::BlurScene(float amount, bool force)
 {
 	if (GLRenderer != nullptr)

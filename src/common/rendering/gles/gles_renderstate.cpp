@@ -447,14 +447,20 @@ void FGLRenderState::ApplyState()
 
 void FGLRenderState::ApplyBuffers()
 {
+	// an instanced draw follows (GLES 3.2 mode: the colour attribute may stay on the instance stream)
+	const bool forInstances = mInstancedVariant != 0;
 	if (mVertexBuffer != mCurrentVertexBuffer || mVertexOffsets[0] != mCurrentVertexOffsets[0] || mVertexOffsets[1] != mCurrentVertexOffsets[1])
 	{
 		assert(mVertexBuffer != nullptr);
-		static_cast<GLVertexBuffer*>(mVertexBuffer)->Bind(mVertexOffsets);
+		static_cast<GLVertexBuffer*>(mVertexBuffer)->Bind(mVertexOffsets, forInstances);
 		batchStats.bufferBinds++;
 		mCurrentVertexBuffer = mVertexBuffer;
 		mCurrentVertexOffsets[0] = mVertexOffsets[0];
 		mCurrentVertexOffsets[1] = mVertexOffsets[1];
+	}
+	else if (!forInstances && GLVertexBuffer::ColorAttributeTaken())
+	{
+		GLVertexBuffer::RestoreColorAttribute();	// GLES 3.2 mode: back from the instance stream
 	}
 	if (mIndexBuffer != mCurrentIndexBuffer)
 	{
@@ -808,8 +814,8 @@ bool FGLRenderState::SetDepthClamp(bool on)
 
 //==========================================================================
 //
-// Draw batching / GPU instancing (hw_batching.cpp). Only in GLES3 mode: the instanced
-// shader flavours need GLSL ES 3.00 and the draws need GLES 3.0 entry points.
+// Draw batching / GPU instancing (hw_batching.cpp). Only in GLES 3.2 mode: the instanced
+// shader flavours need GLSL ES 3.20 and the draws vertex attrib binding.
 //
 //==========================================================================
 
@@ -825,11 +831,11 @@ bool FGLRenderState::BatchingSupported(EBatchKind kind)
 		if (version && !es) sscanf(version, "%d", &major);
 		// The entry points are looked up by name; the context version decides whether they exist.
 		bool core = es && major >= 3 && gles.glesMode == GLES_MODE_GLES3;
-		if (core && gles.essl300)
+		if (core && gles.essl320)
 		{
 			GLint maxAttribs = 0;
 			glGetIntegerv(GL_MAX_VERTEX_ATTRIBS, &maxAttribs);
-			bool instancing = glDrawArraysInstanced && glDrawElementsInstanced && glVertexAttribDivisor && glVertexAttribIPointer &&
+			bool instancing = glDrawArraysInstanced && glDrawElementsInstanced && gles.attribBinding &&
 				maxAttribs >= BATCH_MIN_VERTEX_ATTRIBS;
 			mBatchCaps = 1 | (instancing ? 2 : 0);
 			DPrintf(DMSG_NOTIFY, "Draw batching: merged draws available, instancing %s (GL_MAX_VERTEX_ATTRIBS %d)\n",
@@ -971,6 +977,7 @@ size_t FGLRenderState::UploadStream(StreamBuffer &buf, unsigned int target, size
 		if (glGetError() == GL_OUT_OF_MEMORY)
 		{
 			glBindBuffer(target, 0);
+			if (&buf == &mInstanceStream) GLVertexBuffer::InstanceStreamGone();	// (GLES 3.2 mode: still on its binding point)
 			glDeleteBuffers(1, &buf.id);
 			buf = {};
 			mBatchCaps = 0;
@@ -1031,21 +1038,9 @@ bool FGLRenderState::DrawInstancedBatch(FDrawBatch &batch)
 	mInstancedVariant = 0;
 	if (!activeShader || !activeShader->cur || activeShader->cur->hShader == 0) return false;
 
-	glBindBuffer(GL_ARRAY_BUFFER, streamId);
-	const GLsizei stride = sizeof(FInstanceGPU);
-	auto attrib = [&](GLuint loc, size_t field)
-	{
-		glEnableVertexAttribArray(loc);
-		glVertexAttribPointer(loc, 4, GL_FLOAT, GL_FALSE, stride, (void *)(intptr_t)(offset + field));
-		glVertexAttribDivisor(loc, 1);
-	};
-	for (int i = 0; i < 4; i++) attrib(VATTR_INSTANCE0 + i, offsetof(FInstanceGPU, xform) + i * 4 * sizeof(float));
-	attrib(VATTR_COLOR, offsetof(FInstanceGPU, color));
-	attrib(VATTR_INSTANCE_LIGHT, offsetof(FInstanceGPU, lightAttr));
-	attrib(VATTR_INSTANCE_DYNLIGHT, offsetof(FInstanceGPU, dynLight));
-	glEnableVertexAttribArray(VATTR_INSTANCE_COLORS);
-	glVertexAttribIPointer(VATTR_INSTANCE_COLORS, 4, GL_UNSIGNED_INT, stride, (void *)(intptr_t)(offset + offsetof(FInstanceGPU, objectColor)));
-	glVertexAttribDivisor(VATTR_INSTANCE_COLORS, 1);
+	// GLES 3.2: the instance formats and the divisor belong to binding point GLES32_INSTANCE_BINDING once and for
+	// all - one glBindVertexBuffer for the stream; nothing to undo afterwards
+	GLVertexBuffer::BindInstances(streamId, offset, sizeof(FInstanceGPU), offsetof(FInstanceGPU, color));
 
 	drawcalls.Clock();
 	if (batch.kind == BK_Quad || batch.kind == BK_Wall)
@@ -1063,15 +1058,6 @@ bool FGLRenderState::DrawInstancedBatch(FDrawBatch &batch)
 	}
 	drawcalls.Unclock();
 	batchStats.instancedDraws++;
-
-	static const GLuint locs[] = { VATTR_INSTANCE0, VATTR_INSTANCE0 + 1, VATTR_INSTANCE0 + 2, VATTR_INSTANCE0 + 3, VATTR_COLOR,
-		VATTR_INSTANCE_LIGHT, VATTR_INSTANCE_DYNLIGHT, VATTR_INSTANCE_COLORS };
-	for (GLuint loc : locs)
-	{
-		glVertexAttribDivisor(loc, 0);
-		glDisableVertexAttribArray(loc);
-	}
-	mCurrentVertexBuffer = nullptr;	// re-establish the per-vertex layout with the next draw
 	return true;
 }
 
@@ -1106,6 +1092,7 @@ bool FGLRenderState::DrawMergedBatch(FDrawBatch &batch)
 
 void FGLRenderState::ReleaseBatchResources()
 {
+	if (mInstanceStream.id || mInstanceStream.persistentId) GLVertexBuffer::InstanceStreamGone();	// (GLES 3.2 mode: still on its binding point)
 	if (mInstanceStream.id) glDeleteBuffers(1, &mInstanceStream.id);
 	if (mIndexStream.id) glDeleteBuffers(1, &mIndexStream.id);
 	// deleting a mapped buffer releases its mapping

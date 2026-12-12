@@ -128,8 +128,8 @@ public:
 class FShaderProgram;
 
 // The post-process effects (hw_postprocess: bloom, tonemap, lens, FXAA, the mods' custom shaders)
-// on the GLES 3.0 path. Their shaders are the desktop GLSL ones of the GL renderer, converted to
-// GLSL ES 3.00 (FShaderProgram::SetDesktopGLSL).
+// on the GLES 3.2 path. Their shaders are the desktop GLSL ones of the GL renderer, converted to
+// GLSL ES 3.20 (FShaderProgram::SetDesktopGLSL).
 class GLPPRenderState : public PPRenderState
 {
 public:
@@ -147,7 +147,7 @@ private:
 	FGLRenderBuffers *buffers;
 };
 
-// Post-process effects on (gles_postprocess, GLES 3.0 mode only)
+// Post-process effects on (gles_postprocess, GLES 3.2 mode only)
 bool UsePostProcess();
 
 

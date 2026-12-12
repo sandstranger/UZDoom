@@ -50,7 +50,7 @@ static bool UseShaderConverter()
 	if (available < 0)
 	{
 		available = OpenGLRenderer::TryLoadShaderConverter() ? 1 : 0;
-		Printf("GLES post-process shaders: %s\n", available ? "converted by NG-GL4ES (SPIRV-Cross)" : "NG-GL4ES not available, patched to GLSL ES 3.00");
+		Printf("GLES post-process shaders: %s\n", available ? "converted by NG-GL4ES (SPIRV-Cross)" : "NG-GL4ES not available, patched to GLSL ES 3.20");
 	}
 	return available == 1;
 #else
@@ -161,13 +161,13 @@ void FShaderProgram::CompileShader(ShaderType type)
 #ifdef ANDROID
 	if (mDesktopGLSL && mFallbackSources[type].IsNotEmpty())
 	{
-		// GLSL -> SPIR-V -> GLSL ES 3.00. The converter hands the source back unchanged when it fails.
+		// GLSL -> SPIR-V -> GLSL ES 3.20. The converter hands the source back unchanged when it fails.
 		const std::string converted = OpenGLRenderer::ConvertShaderToGLES(source.GetChars(), type == Vertex);
 		if (converted != source.GetChars())
 			source = converted.c_str();
 		else
 		{
-			Printf("NG-GL4ES could not convert '%s', patching it to GLSL ES 3.00 instead\n", mShaderNames[type].GetChars());
+			Printf("NG-GL4ES could not convert '%s', patching it to GLSL ES 3.20 instead\n", mShaderNames[type].GetChars());
 			source = mFallbackSources[type];
 		}
 	}
@@ -176,7 +176,7 @@ void FShaderProgram::CompileShader(ShaderType type)
 	bool compiled = CompileSource(handle, source);
 	if (!compiled && mDesktopGLSL && mFallbackSources[type].IsNotEmpty() && source.Compare(mFallbackSources[type]) != 0)
 	{
-		Printf("Converted shader '%s' does not compile:\n%s\nusing it patched to GLSL ES 3.00 instead\n", mShaderNames[type].GetChars(), GetShaderInfoLog(handle).GetChars());
+		Printf("Converted shader '%s' does not compile:\n%s\nusing it patched to GLSL ES 3.20 instead\n", mShaderNames[type].GetChars(), GetShaderInfoLog(handle).GetChars());
 		compiled = CompileSource(handle, mFallbackSources[type]);
 	}
 
@@ -358,8 +358,8 @@ FString FShaderProgram::PatchShader(ShaderType type, const FString &code, const 
 
 
 	patchedCode << "#line 1\n";
-#ifdef ANDROID // GLES 3.0: convert the GLSL ES 1.00 sources to GLSL ES 3.00
-	if(gles.essl300)
+#ifdef ANDROID // GLES 3.2: convert the GLSL ES 1.00 sources to GLSL ES 3.20
+	if(gles.essl320)
 	{
 		FString newcode = RemoveLayoutLocationDecl(code, type == Vertex ? "out" : "in");
 		FString patch300 = GenGLSL300PatchCode((int)type);
@@ -383,9 +383,8 @@ FString FShaderProgram::PatchShader(ShaderType type, const FString &code, const 
 //==========================================================================
 //
 // Post-process shaders: desktop GLSL, as the GL renderer patches it on
-// Android - '#version 410' for the converter, '#version 300 es' with default
-// precisions when patched directly. Sampler bindings are set at link time
-// (GLSL ES 3.00 has no layout(binding)).
+// Android - '#version 410' for the converter, '#version 320 es' with default
+// precisions when patched directly. Sampler bindings are set at link time.
 //
 //==========================================================================
 
@@ -395,11 +394,11 @@ FString FShaderProgram::PatchDesktopShader(ShaderType type, const FString &code,
 
 	if (forConverter)
 	{
-		patchedCode << "#version 410\n#define NO_CLIPDISTANCE_SUPPORT\n#define TARGET_ESSL300\n";
+		patchedCode << "#version 410\n#define NO_CLIPDISTANCE_SUPPORT\n";
 	}
 	else
 	{
-		patchedCode << "#version 300 es\n#define NO_CLIPDISTANCE_SUPPORT\n#define TARGET_ESSL300\n";
+		patchedCode << "#version 320 es\n#define NO_CLIPDISTANCE_SUPPORT\n";
 		patchedCode << "precision highp int;\n";
 		patchedCode << "precision highp float;\n";
 		patchedCode << "precision highp sampler2D;\n";

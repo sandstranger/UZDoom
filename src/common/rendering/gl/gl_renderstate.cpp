@@ -315,14 +315,20 @@ void FGLRenderState::ApplyState()
 
 void FGLRenderState::ApplyBuffers()
 {
+	// an instanced draw follows (OpenGL ES 3.2: the colour attribute may stay on the instance stream)
+	const bool forInstances = mInstancedShader != nullptr;
 	if (mVertexBuffer != mCurrentVertexBuffer || mVertexOffsets[0] != mCurrentVertexOffsets[0] || mVertexOffsets[1] != mCurrentVertexOffsets[1])
 	{
 		assert(mVertexBuffer != nullptr);
-		static_cast<GLVertexBuffer*>(mVertexBuffer)->Bind(mVertexOffsets);
+		static_cast<GLVertexBuffer*>(mVertexBuffer)->Bind(mVertexOffsets, forInstances);
 		batchStats.bufferBinds++;
 		mCurrentVertexBuffer = mVertexBuffer;
 		mCurrentVertexOffsets[0] = mVertexOffsets[0];
 		mCurrentVertexOffsets[1] = mVertexOffsets[1];
+	}
+	else if (!forInstances && GLVertexBuffer::ColorAttributeTaken())
+	{
+		GLVertexBuffer::RestoreColorAttribute();	// OpenGL ES 3.2: back from the instance stream
 	}
 	if (mIndexBuffer != mCurrentIndexBuffer)
 	{
@@ -870,6 +876,7 @@ size_t FGLRenderState::UploadStream(StreamBuffer &buf, unsigned int target, size
 		{
 			// Degrade to unbatched drawing instead of failing.
 			glBindBuffer(target, 0);
+			if (&buf == &mInstanceStream) GLVertexBuffer::InstanceStreamGone();	// (OpenGL ES 3.2: still on its binding point)
 			glDeleteBuffers(1, &buf.id);
 			buf = {};
 			mBatchCaps = 0;
@@ -926,8 +933,27 @@ bool FGLRenderState::DrawInstancedBatch(FDrawBatch &batch)
 	mInstancedShader = nullptr;
 
 	// Per-instance attributes. The per-vertex ones (bound by ApplyBuffers) keep divisor 0.
-	glBindBuffer(GL_ARRAY_BUFFER, streamId);
 	const GLsizei stride = sizeof(FInstanceGPU);
+	static const int dt2gl[] = { GL_POINTS, GL_LINES, GL_TRIANGLES, GL_TRIANGLE_FAN, GL_TRIANGLE_STRIP };
+	if (gl.esversion > 0)
+	{
+		// OpenGL ES 3.2: the instance formats and the divisor belong to binding point GLES32_INSTANCE_BINDING once
+		// and for all - one glBindVertexBuffer for the stream; nothing to undo afterwards
+		GLVertexBuffer::BindInstances(streamId, offset, stride, offsetof(FInstanceGPU, color));
+		GLBuffer::FlushPendingWrites();
+		drawcalls.Clock();
+		if (batch.kind == BK_Quad || batch.kind == BK_Wall)
+			glDrawArraysInstanced(GL_TRIANGLE_STRIP, FFlatVertexBuffer::QUAD_INDEX, 4, count);
+		else if (batch.key.indexed)
+			glDrawElementsInstanced(dt2gl[batch.key.drawType], batch.key.count, GL_UNSIGNED_INT, (void *)(intptr_t)(batch.key.first * sizeof(uint32_t)), count);
+		else
+			glDrawArraysInstanced(dt2gl[batch.key.drawType], batch.key.first, batch.key.count, count);
+		drawcalls.Unclock();
+		batchStats.instancedDraws++;
+		return true;
+	}
+
+	glBindBuffer(GL_ARRAY_BUFFER, streamId);
 	auto attrib = [&](GLuint loc, size_t field)
 	{
 		glEnableVertexAttribArray(loc);
@@ -942,7 +968,6 @@ bool FGLRenderState::DrawInstancedBatch(FDrawBatch &batch)
 	glVertexAttribIPointer(VATTR_INSTANCE_COLORS, 4, GL_UNSIGNED_INT, stride, (void *)(intptr_t)(offset + offsetof(FInstanceGPU, objectColor)));
 	glVertexAttribDivisor(VATTR_INSTANCE_COLORS, 1);
 
-	static const int dt2gl[] = { GL_POINTS, GL_LINES, GL_TRIANGLES, GL_TRIANGLE_FAN, GL_TRIANGLE_STRIP };
 	GLBuffer::FlushPendingWrites();
 	drawcalls.Clock();
 	if (batch.kind == BK_Quad || batch.kind == BK_Wall)
@@ -1005,6 +1030,7 @@ bool FGLRenderState::DrawMergedBatch(FDrawBatch &batch)
 
 void FGLRenderState::ReleaseBatchResources()
 {
+	if (mInstanceStream.id || mInstanceStream.persistentId) GLVertexBuffer::InstanceStreamGone();	// (OpenGL ES 3.2: still on its binding point)
 	if (mInstanceStream.id) glDeleteBuffers(1, &mInstanceStream.id);
 	if (mIndexStream.id) glDeleteBuffers(1, &mIndexStream.id);
 	// deleting a mapped buffer releases its mapping

@@ -125,11 +125,31 @@ class GLVertexBuffer : public IVertexBuffer, public GLBuffer
 	GLVertexBufferAttribute mAttributeInfo[VATTR_MAX] = {};	// Thanks to OpenGL's state system this needs to contain info about every attribute that may ever be in use throughout the entire renderer.
 	size_t mStride = 0;
 
+	// OpenGL ES 3.2 (Android): the layout whose attribute formats the vertex array object holds (vertex attrib binding)
+	static GLVertexBufferAttribute sFormatted[VATTR_MAX];
+	static bool sFormattedValid;
+	static bool sColorTaken;
+	static bool sInstanceFormatsSet;
+
 public:
 	GLVertexBuffer();
 	void SetFormat(int numBindingPoints, int numAttributes, size_t stride, const FVertexBufferAttribute *attrs) override;
-	void Bind(int *offsets);
+	// forInstances: an instanced draw follows, the colour attribute may keep reading the instances
+	void Bind(int *offsets, bool forInstances = false);
+
+	// OpenGL ES 3.2: a new vertex array object holds no formats yet
+	static void ResetBindingState();
+	// OpenGL ES 3.2: the instance attributes read binding point GLES32_INSTANCE_BINDING (divisor 1), their formats
+	// set once; the colour attribute (per vertex otherwise) is switched to it for instanced draws
+	static void BindInstances(unsigned int buffer, size_t offset, size_t stride, size_t colorOffset);
+	static bool ColorAttributeTaken() { return sColorTaken; }
+	static void RestoreColorAttribute();
+	// the instance stream buffer is deleted: its attributes are switched off until the next BindInstances
+	static void InstanceStreamGone();
 };
+
+// OpenGL ES 3.2: the vertex buffer binding point of the instance stream (the vertex layouts use 0 and 1)
+enum { GLES32_INSTANCE_BINDING = 8 };
 
 class GLIndexBuffer : public IIndexBuffer, public GLBuffer
 {

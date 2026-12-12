@@ -48,7 +48,7 @@ public:
 	void SetUniformBufferLocation(int index, const char *name);
 
 	// Post-process effects (GLES 3.0): the sources are desktop GLSL (the GL renderer's shaders and
-	// the mods' custom ones), converted to GLSL ES 3.00 by NG-GL4ES (glslang + SPIRV-Cross) if it
+	// the mods' custom ones), converted to GLSL ES 3.20 by NG-GL4ES (glslang + SPIRV-Cross) if it
 	// can be loaded, else patched like the GL renderer does without it. A shader that fails is not
 	// fatal: Failed() tells, and the effect is left out. Set before Compile.
 	void SetDesktopGLSL(bool on) { mDesktopGLSL = on; }
@@ -86,7 +86,7 @@ private:
 
 	bool mDesktopGLSL = false;
 	bool mFailed = false;
-	FString mFallbackSources[NumShaderTypes];	// converter path: the same shader patched to GLSL ES 3.00 instead
+	FString mFallbackSources[NumShaderTypes];	// converter path: the same shader patched to GLSL ES 3.20 instead
 	std::vector<std::pair<UniformFieldDesc, int>> mPPUniforms;
 };
 
