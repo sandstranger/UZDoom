@@ -27,6 +27,7 @@ class FTexture;
 
 #include <mutex>
 #include <atomic>
+#include <vector>
 
 #include "tarray.h"
 #include "hw_ihwtexture.h"
@@ -48,10 +49,13 @@ class FCanvasTexture;
 namespace OpenGLRenderer
 {
 
-// A BC compressed image the GPU cannot take transcoded in place to ETC2 (etcpak): returns the format to upload it in
-// (chainHash: the transcode's key in the ETC2 cache, 0: none)
-int PrepareCompressedUpload(unsigned char* buffer, size_t totalSize, int w, int h, int numMips, int format, uint64_t *chainHash = nullptr);
-// The first `skip` levels of a compressed chain (BC or ETC2) left out: buffer moves to the first level kept, the size,
+// A BC compressed image transcoded to ASTC (always with gl_texture_astc_transcode 1, Android's default; else where the
+// GPU lacks its format): the ASTC chain is made in storage (or taken from the ASTC cache) and buffer, totalSize and
+// numMips describe it then. Returns the format to upload in (the BC format when left as it is). world: a mipmapped
+// texture, the launcher's footprint; else 4x4. (chainHash: the chain's key in the ASTC cache, 0: none)
+int PrepareCompressedUpload(unsigned char *&buffer, size_t &totalSize, int w, int h, int &numMips, int format, bool world,
+	std::vector<uint8_t> &storage, uint64_t *chainHash = nullptr);
+// The first `skip` levels of a compressed chain (BC or ASTC) left out: buffer moves to the first level kept, the size,
 // dimensions and level count follow. Returns the levels left out (never the last one).
 int SkipCompressedLevels(unsigned char *&buffer, size_t &totalSize, int &w, int &h, int &numMips, int format, int skip);
 
@@ -85,7 +89,7 @@ private:
 	} glInfo; // Used to manage shared information between threads when loading
 
 	bool forcenofilter;
-	bool noCompress = false;	// (FTexture::GetNoCompress: no forced ETC2)
+	bool noCompress = false;	// (FTexture::GetNoCompress: no forced ASTC)
 
 	unsigned int glTexID = 0;
 	unsigned int glBufferID = 0;
@@ -95,10 +99,10 @@ private:
 	int glTextureBytes;
 	bool mipmapped = false;
 
-	// Forced ETC2 by source (ETC2Cache::SourceKey): set by BindOrCreate for its CreateTexture, which records the chain
-	uint64_t etc2SourceKey = 0;
-	FTexture *etc2SourceTex = nullptr;
-	bool CreateFromETC2Source(FTexture *tex, uint64_t key, int texunit);
+	// Forced ASTC by source (ASTCCache::SourceKey): set by BindOrCreate for its CreateTexture, which records the chain
+	uint64_t astcSourceKey = 0;
+	FTexture *astcSourceTex = nullptr;
+	bool CreateFromASTCSource(FTexture *tex, uint64_t key, int texunit);
 #ifdef ANDROID
     int size;
 #endif
@@ -119,9 +123,9 @@ public:
 
 	unsigned int Bind(int texunit, bool needmipmap);
 	bool BindOrCreate(FTexture* tex, int texunit, int clampmode, int translation, int flags, bool noMips = false);
-	// The source key of tex's forced ETC2 upload through BindOrCreate (0: none), and whether it has a record
-	static uint64_t ETC2SourceKey(FTexture *tex, int translation, int flags, bool mipmap, bool nofilter);
-	static bool HasETC2Source(FTexture *tex, int translation, int flags, bool noMips);
+	// The source key of tex's forced ASTC upload through BindOrCreate (0: none), and whether it has a record
+	static uint64_t ASTCSourceKey(FTexture *tex, int translation, int flags, bool mipmap, bool nofilter);
+	static bool HasASTCSource(FTexture *tex, int translation, int flags, bool noMips);
 
 	void AllocateBuffer(int w, int h, int texelsize);
 	uint8_t* MapBuffer();
@@ -132,7 +136,7 @@ public:
 	unsigned int BackgroundCreateTexture(GLsync* fence, unsigned char* buffer, int w, int h, int texunit, bool mipmap, bool indexed, const char* name, bool forceNoMips = false);
 	// (world: a texture drawn in the world - mipmapped - is within gl_texture_maxsize)
 	unsigned int BackgroundCreateCompressedTexture(GLsync *fence, unsigned char* buffer, uint32_t dataSize, uint32_t totalSize, int w, int h, int format, int texunit, int numMips, const char* name, bool forceNoMips = false, bool allowQualityReduction = false, bool world = true);
-	// (sourceKey: the ETC2 cache's key of the lump's upload, recorded with the transcode)
+	// (sourceKey: the ASTC cache's key of the lump's upload, recorded with the transcode)
 	unsigned int CreateCompressedTexture(unsigned char* buffer, uint32_t dataSize, uint32_t totalSize, int w, int h, int format, int texunit, int numMips, const char* name, bool forceNoMips = false, bool allowQualityReduction = false, bool world = true, uint64_t sourceKey = 0);
 	bool CreateCompressedMipmap(unsigned int glTexID, unsigned char* buffer, int mipLevel, int w, int h, int format, int32_t size, int texunit);
 	unsigned int GetTextureHandle()

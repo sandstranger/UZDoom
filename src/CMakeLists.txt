@@ -325,8 +325,14 @@ endif()
 list( APPEND PROJECT_LIBRARIES "zwidget" )
 list( APPEND PROJECT_LIBRARIES "${WEBP_TARGET}" )
 if( ANDROID )
-	list( APPEND PROJECT_LIBRARIES etcpak )	# (BC -> ETC2: Android's only, bctranscode.cpp)
-	add_definitions( -DUZDOOM_ETCPAK )
+	# (BC -> ASTC and the forced ASTC: Android's only, bctranscode.cpp; astctex is the app's AstcTextures target)
+	if( NOT TARGET astctex )
+		message( FATAL_ERROR "UZDoom: the app's astctex target (app/src/main/jni/astcencsources) is needed on Android" )
+	endif()
+	list( APPEND PROJECT_LIBRARIES astctex )
+	add_definitions( -DUZDOOM_ASTC )
+	# bcdec (libraries/bcdec, MIT / Unlicense): the BC decoder of the transcodes, its implementation in bctranscode.cpp
+	include_directories( "${CMAKE_CURRENT_SOURCE_DIR}/../libraries/bcdec" )
 endif()
 
 message("Building for target architecture: ${TARGET_ARCHITECTURE}")
@@ -1090,7 +1096,7 @@ set (PCH_SOURCES
 	common/textures/m_png.cpp
 	common/textures/texture.cpp
 	common/textures/bctranscode.cpp
-	common/textures/etc2cache.cpp
+	common/textures/astccache.cpp
 	common/textures/gametexture.cpp
 	common/textures/image.cpp
 	common/textures/imagetexture.cpp

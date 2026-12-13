@@ -289,11 +289,30 @@ bool GlTexLoadThread::loadResource(GlTexLoadIn & input, GlTexLoadOut & output) {
 				{
 					memmove(pixelData, chain, chainSize);
 					output.totalDataSize = chainSize;
-					pixelDataSize = std::min(chainSize, (size_t)std::max(1, (uploadWidth + 3) / 4) * std::max(1, (uploadHeight + 3) / 4) *
-						(BCT_Kind(output.glFormat) == 1 ? 8 : 16));	// (BC1: 8 bytes a block)
+					pixelDataSize = std::min(chainSize, BCT_LevelSize(output.glFormat, uploadWidth, uploadHeight));
 					output.mipLevels = numMipLevels;
 				}
-				output.glFormat = PrepareCompressedUpload(pixelData, output.totalDataSize, uploadWidth, uploadHeight, numMipLevels, output.glFormat);
+				// The ASTC transcode (a chain of its own sizes) takes the BC data's place, the main thread uploads it as
+				// it is; the world's footprint for a mipmapped texture
+				std::vector<uint8_t> astcChain;
+				unsigned char *upload = pixelData;
+				size_t uploadSize = output.totalDataSize;
+				const int uploadFormat = PrepareCompressedUpload(upload, uploadSize, uploadWidth, uploadHeight, numMipLevels,
+					output.glFormat, mipmap && numMipLevels > 1, astcChain);
+				if (uploadFormat != output.glFormat)
+				{
+					unsigned char *astcData = (unsigned char*)malloc(uploadSize);
+					if (astcData != nullptr)
+					{
+						memcpy(astcData, upload, uploadSize);
+						free(pixelData);
+						pixelData = astcData;
+						output.totalDataSize = uploadSize;
+						pixelDataSize = BCT_LevelSize(uploadFormat, uploadWidth, uploadHeight);
+						output.mipLevels = numMipLevels;
+						output.glFormat = uploadFormat;
+					}
+				}
 			}
 
 			if (uploadPossible) {
@@ -1583,7 +1602,7 @@ IHardwareTexture *OpenGLFrameBuffer::CreateHardwareTexture(int numchannels)
 
 bool OpenGLFrameBuffer::UploadsBySource(FTexture *tex, int translation, int scaleflags, bool noMips)
 {
-	return FHardwareTexture::HasETC2Source(tex, translation, scaleflags, noMips);
+	return FHardwareTexture::HasASTCSource(tex, translation, scaleflags, noMips);
 }
 
 void OpenGLFrameBuffer::PrecacheMaterial(FMaterial *mat, int translation)

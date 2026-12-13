@@ -237,7 +237,7 @@ public:
 	virtual IHardwareTexture *CreateHardwareTexture(int numchannels) { return nullptr; }
 	virtual void PrecacheMaterial(FMaterial *mat, int translation) {}
 	virtual void PrequeueMaterial(FMaterial *mat, int translation) {}
-	// Whether PrecacheMaterial uploads this layer from its ETC2 source record, its image not decoded (forced ETC2)
+	// Whether PrecacheMaterial uploads this layer from its ASTC source record, its image not decoded (forced ASTC)
 	virtual bool UploadsBySource(FTexture *tex, int translation, int scaleflags, bool noMips) { return false; }
 
 	virtual void PauseBackgroundCache(bool block = false) {};

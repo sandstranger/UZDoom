@@ -281,8 +281,9 @@ namespace OpenGLESRenderer
 		gles.nv_vram_ext = CheckExtension("GL_NVX_gpu_memory_info");
 		gles.ati_vram_ext = CheckExtension("GL_ATI_meminfo");
 
-		// Compressed texture formats. ETC2 only on the GLES 3.2 path (and desktop GL 3.3+ with ES3 compatibility):
-		// the GLES 2.0 path uses GLES 2.0 features only, the BC images it cannot take as they are get decoded.
+		// Compressed texture formats. ASTC LDR only on the GLES 3.2 path (core there; desktop GL with
+		// KHR_texture_compression_astc_ldr): the GLES 2.0 path uses GLES 2.0 features only (no GL_TEXTURE_MAX_LEVEL for
+		// the compressed chains), the BC images it cannot take as they are get decoded.
 		// (ANGLE's S3TC: GL_EXT_texture_compression_dxt1 and GL_ANGLE_texture_compression_dxt5, the same formats - see
 		// gl_interface.cpp)
 		gles.s3tcTextures = CheckExtension("GL_EXT_texture_compression_s3tc") ||
@@ -292,8 +293,8 @@ namespace OpenGLESRenderer
 		gles.bptcTextures = gles.esVersion > 0 ? CheckExtension("GL_EXT_texture_compression_bptc") :
 			(glVersion >= 4.2 || CheckExtension("GL_ARB_texture_compression_bptc"));
 		gles.texMaxLevel = gles.glesMode == GLES_MODE_GLES3 || gles.glesMode == GLES_MODE_OGL3;
-		gles.etc2Textures = gles.glesMode == GLES_MODE_GLES3 ||
-			(gles.glesMode == GLES_MODE_OGL3 && (glVersion >= 4.3 || CheckExtension("GL_ARB_ES3_compatibility")));
+		gles.astcTextures = (gles.glesMode == GLES_MODE_GLES3 && gles.esVersion >= 320) ||
+			(gles.texMaxLevel && CheckExtension("GL_KHR_texture_compression_astc_ldr"));
 
 		if (gles.glesMode == GLES_MODE_GLES)
 		{

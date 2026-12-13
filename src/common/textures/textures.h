@@ -223,7 +223,7 @@ protected:
 	bool Masked = false;			// Texture (might) have holes
 	bool bHasCanvas = false;
 	bool bHdr = false; 				// only canvas textures for now.
-	bool bNoCompress = false;		// re-uploaded all the time (the start screen): never transcoded to ETC2
+	bool bNoCompress = false;		// re-uploaded all the time (the start screen): never compressed to ASTC
 	int8_t bTranslucent = -1;
 	int8_t areacount = 0;			// this is capped at 4 sections.
 
@@ -303,7 +303,7 @@ public:
 	FTextureBuffer CreateTexBuffer(int translation, int flags = 0);
 	// The images CreateTexBuffer decoded (any thread) and the time, since the last call
 	static void TakeTexBufferStats(unsigned &count, double &ms);
-	// Forced ETC2 by source (ETC2Cache::SourceKey; the renderers' BindOrCreate): what CreateTexBuffer(translation,
+	// Forced ASTC by source (ASTCCache::SourceKey; the renderers' BindOrCreate): what CreateTexBuffer(translation,
 	// flags) makes is the same for the same lump, flags and texture state when the image's pixels come from its lump
 	// alone, untranslated and not upscaled. The key of that with the renderer's params (at most 64 bytes); 0: none.
 	uint64_t BufferSourceKey(int translation, int flags, const void *params, size_t size);

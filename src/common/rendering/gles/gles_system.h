@@ -135,11 +135,12 @@ namespace OpenGLESRenderer
 		int esVersion;			// 200, 300, 310, 320 for OpenGL ES contexts, 0 for desktop GL
 		bool bgraTextures;		// EXT_texture_format_BGRA8888
 		// Compressed textures (the BC images of DDS): kept as they are where the GPU has the format (S3TC: BC1/BC3,
-		// BPTC: BC7), else transcoded to ETC2 on the GLES 3.2 path, else decoded (the GLES 2.0 path)
+		// BPTC: BC7) with gl_texture_astc_transcode 0, else transcoded to ASTC on the GLES 3.2 path (always, by
+		// default on Android), else decoded (the GLES 2.0 path)
 		bool s3tcTextures;
 		bool s3tcSRGBTextures;
 		bool bptcTextures;
-		bool etc2Textures;
+		bool astcTextures;
 		bool texMaxLevel;		// GL_TEXTURE_MAX_LEVEL (not on the GLES 2.0 path: a mip chain must be complete)
 		// Selaco's lightmaps: the master lightmaps in a 2D array texture on one unit (GLES 3.0 / desktop GL 3.3),
 		// else (GLES 2.0 path) one 2D texture each on units of their own, up to lightmapUnitCount of them

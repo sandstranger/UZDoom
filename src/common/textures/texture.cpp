@@ -27,7 +27,7 @@
 #include <chrono>
 #include <string.h>
 #include "printf.h"
-#include "etc2cache.h"
+#include "astccache.h"
 #include "files.h"
 #include "filesystem.h"
 
@@ -338,7 +338,7 @@ uint64_t FTexture::BufferSourceKey(int translation, int flags, const void *param
 	key.masked = Masked;
 	key.areacount = areacount;
 	memcpy(key.params, params, size);
-	return ETC2Cache::SourceKey(image->LumpNum(), &key, sizeof(key));
+	return ASTCCache::SourceKey(image->LumpNum(), &key, sizeof(key));
 }
 
 uint32_t FTexture::SaveBufferState(uint8_t *out, uint32_t max) const

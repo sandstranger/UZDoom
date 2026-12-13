@@ -742,7 +742,7 @@ void FStartScreen::ValidateTexture()
 		auto imgsource = CreateStartScreenTexture(StartupBitmap);
 		StartupTexture = MakeGameTexture(new FImageTexture(imgsource), nullptr, ETextureType::Override);
 		StartupTexture->SetScale(1.f / Scale, 1.f / Scale);
-		// (re-uploaded at every notch of the progress bar: a forced ETC2 transcode of the whole bitmap each time
+		// (re-uploaded at every notch of the progress bar: a forced ASTC compression of the whole bitmap each time
 		// took about half of the startup on phones, the bar's redraw rate adapting to its cost)
 		StartupTexture->GetTexture()->SetNoCompress();
 	}

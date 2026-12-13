@@ -1,21 +1,23 @@
 /*
 ** bctranscode.cpp
-** The BC compressed images (DDS: BC1, BC3, BC7) for GPUs without the BC formats: transcoded to ETC2 with etcpak
-** (bcdec decodes a block row, etcpak encodes it again in the same place), or decoded to BGRA.
+** The BC compressed images (DDS: BC1, BC3, BC7) on Android: transcoded to ASTC LDR (bcdec decodes a level, the app's
+** astc-encoder through AstcTextures compresses it again), or decoded to BGRA; and the forced ASTC compression of the
+** uncompressed images.
 */
 
 #include <string.h>
 #include <algorithm>
 #include <vector>
 #include "bctranscode.h"
-#ifdef UZDOOM_ETCPAK	// (Android's only: a PC's GPU takes the BC formats, nothing is transcoded or decoded there)
-#include "ProcessRGB.hpp"
+#ifdef UZDOOM_ASTC	// (Android's only: a PC's GPU takes the BC formats, nothing is transcoded or decoded there)
+#include "AstcTextures.h"
+#define BCDEC_IMPLEMENTATION
 #include "bcdec.h"
 #endif
 
 bool BCT_Available()
 {
-#ifdef UZDOOM_ETCPAK
+#ifdef UZDOOM_ASTC
 	return true;
 #else
 	return false;
@@ -48,26 +50,47 @@ bool BCT_IsSRGB(int glFormat)
 		glFormat == BCT_SRGB_ALPHA_BPTC_UNORM;
 }
 
-int BCT_ETC2Format(int glFormat)
-{
-	switch (BCT_Kind(glFormat))
-	{
-	case 1:		// (8 byte blocks; BC1's 1 bit alpha is not kept)
-		return BCT_IsSRGB(glFormat) ? BCT_SRGB8_ETC2 : BCT_RGB8_ETC2;
-	case 3:
-	case 7:		// (16 byte blocks)
-		return BCT_IsSRGB(glFormat) ? BCT_SRGB8_ALPHA8_ETC2_EAC : BCT_RGBA8_ETC2_EAC;
-	default:
-		return 0;
-	}
-}
-
 static inline size_t BCT_BlockBytes(int kind)
 {
 	return kind == 1 ? 8 : 16;
 }
 
-#ifdef UZDOOM_ETCPAK
+#ifdef UZDOOM_ASTC
+bool BCT_IsASTC(int glFormat)
+{
+	return astctex::IsGLFormat((uint32_t)glFormat);
+}
+
+static astctex::Footprint BCT_Footprint(bool world)
+{
+	return world ? astctex::WorldFootprint() : astctex::DetailFootprint();
+}
+
+int BCT_ASTCFormat(int bcFormat, bool world)
+{
+	if (BCT_Kind(bcFormat) == 0)
+		return 0;
+	return (int)astctex::GLFormat(BCT_Footprint(world), BCT_IsSRGB(bcFormat));
+}
+
+int BCT_ForcedASTCFormat(bool world)
+{
+	return (int)astctex::GLFormat(BCT_Footprint(world), false);
+}
+
+size_t BCT_LevelSize(int glFormat, int w, int h)
+{
+	if (w <= 0 || h <= 0)
+		return 0;
+	astctex::Footprint footprint;
+	if (astctex::FromGLFormat((uint32_t)glFormat, &footprint, nullptr))
+		return astctex::LevelSize(w, h, footprint);
+	const int kind = BCT_Kind(glFormat);
+	if (kind == 0)
+		return 0;
+	return (size_t)std::max(1, (w + 3) / 4) * std::max(1, (h + 3) / 4) * BCT_BlockBytes(kind);
+}
+
 // One block, RGBA out at the pitch (bytes)
 static inline void BCT_DecodeBlock(int kind, const uint8_t *block, uint8_t *rgba, int pitch)
 {
@@ -79,14 +102,21 @@ static inline void BCT_DecodeBlock(int kind, const uint8_t *block, uint8_t *rgba
 	}
 }
 
-int BCT_TranscodeToETC2(uint8_t *data, size_t totalSize, int w, int h, int numMips, int glFormat)
+int BCT_TranscodeToASTC(const uint8_t *data, size_t totalSize, int w, int h, int numMips, int bcFormat, int astcFormat,
+	std::vector<uint8_t> &out)
 {
-	const int kind = BCT_Kind(glFormat);
-	if (kind == 0 || data == nullptr || w <= 0 || h <= 0)
+	out.clear();
+	const int kind = BCT_Kind(bcFormat);
+	astctex::Footprint footprint;
+	bool srgb = false;
+	if (kind == 0 || data == nullptr || w <= 0 || h <= 0 || !astctex::FromGLFormat((uint32_t)astcFormat, &footprint, &srgb))
 		return 0;
 
+	// BC1 in the formats without alpha carries none: its 1 bit alpha is ignored as the GPU would
+	const bool opaqueFormat = bcFormat == BCT_RGB_S3TC_DXT1 || bcFormat == BCT_SRGB_S3TC_DXT1;
+	const astctex::Content content = srgb ? astctex::Content::ColorSRGB : astctex::Content::Color;
 	const size_t blockBytes = BCT_BlockBytes(kind);
-	std::vector<uint8_t> row;	// one row of blocks, 4 pixel rows
+	std::vector<uint8_t> rgba;	// one level, decoded into whole 4x4 blocks
 	size_t pos = 0;
 	int levels = 0;
 
@@ -94,35 +124,45 @@ int BCT_TranscodeToETC2(uint8_t *data, size_t totalSize, int w, int h, int numMi
 	{
 		const int blocksX = std::max(1, (w + 3) / 4);
 		const int blocksY = std::max(1, (h + 3) / 4);
-		const size_t rowBytes = (size_t)blocksX * blockBytes;
-		if (totalSize < pos || totalSize - pos < rowBytes * blocksY)
+		const size_t levelBytes = (size_t)blocksX * blocksY * blockBytes;
+		if (totalSize < pos || totalSize - pos < levelBytes)
 			break;
 
-		const int rowPixels = blocksX * 4;
-		row.resize((size_t)rowPixels * 4 * 4);
+		const size_t pitch = (size_t)blocksX * 4 * 4;
+		rgba.resize(pitch * blocksY * 4);
+		const uint8_t *src = data + pos;
 		for (int by = 0; by < blocksY; by++)
-		{
-			uint8_t *src = data + pos + (size_t)by * rowBytes;
 			for (int bx = 0; bx < blocksX; bx++)
-				BCT_DecodeBlock(kind, src + (size_t)bx * blockBytes, row.data() + (size_t)bx * 16, rowPixels * 4);
+				BCT_DecodeBlock(kind, src + ((size_t)by * blocksX + bx) * blockBytes, rgba.data() + (size_t)by * 4 * pitch + (size_t)bx * 16, (int)pitch);
 
-			// etcpak reads BGRA
-			for (size_t i = 0; i < row.size(); i += 4)
-				std::swap(row[i], row[i + 2]);
-
-			// The ETC2 blocks have the size of the BC ones: written over the row just decoded
-			if (kind == 1)
-				CompressEtc2Rgb((const uint32_t *)row.data(), (uint64_t *)src, blocksX, rowPixels, true);
-			else
-				CompressEtc2Rgba((const uint32_t *)row.data(), (uint64_t *)src, blocksX, rowPixels, true);
+		// the level's own w x h texels of the decoded blocks (the encoder pads its edge blocks itself)
+		const size_t astcBytes = astctex::LevelSize(w, h, footprint);
+		const size_t at = out.size();
+		out.resize(at + astcBytes);
+		const bool opaque = opaqueFormat || astctex::IsOpaque(rgba.data(), w, h, pitch);
+		if (!astctex::Encode(rgba.data(), w, h, pitch, astctex::Order::RGBA, footprint, content, opaque, out.data() + at))
+		{
+			out.resize(at);
+			break;
 		}
 
-		pos += rowBytes * blocksY;
+		pos += levelBytes;
 		levels++;
 		w = std::max(1, w >> 1);
 		h = std::max(1, h >> 1);
 	}
 	return levels;
+}
+
+bool BCT_EncodeBGRAToASTC(const uint8_t *bgra, int w, int h, int levels, int astcFormat, uint8_t *out)
+{
+	astctex::Footprint footprint;
+	bool srgb = false;
+	if (bgra == nullptr || out == nullptr || !astctex::FromGLFormat((uint32_t)astcFormat, &footprint, &srgb))
+		return false;
+	const bool opaque = astctex::IsOpaque(bgra, w, h, 0);
+	return astctex::EncodeChain(bgra, w, h, 0, astctex::Order::BGRA, levels, footprint,
+		srgb ? astctex::Content::ColorSRGB : astctex::Content::Color, opaque, out);
 }
 
 bool BCT_DecodeToBGRA(const uint8_t *data, size_t size, int w, int h, int glFormat, uint8_t *bgra, int pitch)
@@ -160,9 +200,38 @@ bool BCT_DecodeToBGRA(const uint8_t *data, size_t size, int w, int h, int glForm
 	return true;
 }
 #else
-int BCT_TranscodeToETC2(uint8_t *, size_t, int, int, int, int)
+bool BCT_IsASTC(int)
+{
+	return false;
+}
+
+int BCT_ASTCFormat(int, bool)
 {
 	return 0;
+}
+
+int BCT_ForcedASTCFormat(bool)
+{
+	return 0;
+}
+
+size_t BCT_LevelSize(int glFormat, int w, int h)
+{
+	const int kind = BCT_Kind(glFormat);
+	if (kind == 0 || w <= 0 || h <= 0)
+		return 0;
+	return (size_t)std::max(1, (w + 3) / 4) * std::max(1, (h + 3) / 4) * BCT_BlockBytes(kind);
+}
+
+int BCT_TranscodeToASTC(const uint8_t *, size_t, int, int, int, int, int, std::vector<uint8_t> &out)
+{
+	out.clear();
+	return 0;
+}
+
+bool BCT_EncodeBGRAToASTC(const uint8_t *, int, int, int, int, uint8_t *)
+{
+	return false;	// (never asked for: BCT_Available() is false)
 }
 
 bool BCT_DecodeToBGRA(const uint8_t *, size_t, int, int, int, uint8_t *, int)
@@ -170,6 +239,18 @@ bool BCT_DecodeToBGRA(const uint8_t *, size_t, int, int, int, uint8_t *, int)
 	return false;
 }
 #endif
+
+size_t BCT_ChainSize(int glFormat, int w, int h, int levels)
+{
+	size_t size = 0;
+	for (int level = 0; level < levels; level++)
+	{
+		size += BCT_LevelSize(glFormat, w, h);
+		w = std::max(1, w >> 1);
+		h = std::max(1, h >> 1);
+	}
+	return size;
+}
 
 int BCT_FullMipLevels(int w, int h)
 {
@@ -181,65 +262,4 @@ int BCT_FullMipLevels(int w, int h)
 		levels++;
 	}
 	return levels;
-}
-
-size_t BCT_ETC2ChainSize(int w, int h, int levels)
-{
-	size_t size = 0;
-	for (int level = 0; level < levels; level++)
-	{
-		size += (size_t)std::max(1, (w + 3) / 4) * std::max(1, (h + 3) / 4) * 16;
-		w = std::max(1, w >> 1);
-		h = std::max(1, h >> 1);
-	}
-	return size;
-}
-
-void BCT_EncodeBGRAToETC2(const uint8_t *bgra, int w, int h, int levels, uint8_t *out)
-{
-#ifndef UZDOOM_ETCPAK
-	memset(out, 0, BCT_ETC2ChainSize(w, h, levels));	// (never asked for: BCT_Available() is false)
-#else
-	std::vector<uint8_t> level(bgra, bgra + (size_t)w * h * 4), next, padded;
-	for (int l = 0; l < levels; l++)
-	{
-		// whole blocks: the edge pixels repeated
-		const int blocksX = std::max(1, (w + 3) / 4), blocksY = std::max(1, (h + 3) / 4);
-		const int pw = blocksX * 4, ph = blocksY * 4;
-		padded.resize((size_t)pw * ph * 4);
-		for (int y = 0; y < ph; y++)
-		{
-			const uint8_t *src = level.data() + (size_t)std::min(y, h - 1) * w * 4;
-			uint8_t *dst = padded.data() + (size_t)y * pw * 4;
-			memcpy(dst, src, (size_t)w * 4);
-			for (int x = w; x < pw; x++)
-				memcpy(dst + (size_t)x * 4, src + (size_t)(w - 1) * 4, 4);
-		}
-		CompressEtc2Rgba((const uint32_t *)padded.data(), (uint64_t *)out, blocksX * blocksY, pw, true);
-		out += (size_t)blocksX * blocksY * 16;
-
-		if (l + 1 < levels)
-		{
-			// the next level: the average of 2x2 pixels (1x2 / 2x1 at an odd edge)
-			const int nw = std::max(1, w >> 1), nh = std::max(1, h >> 1);
-			next.resize((size_t)nw * nh * 4);
-			for (int y = 0; y < nh; y++)
-			{
-				const int y0 = std::min(y * 2, h - 1), y1 = std::min(y * 2 + 1, h - 1);
-				for (int x = 0; x < nw; x++)
-				{
-					const int x0 = std::min(x * 2, w - 1), x1 = std::min(x * 2 + 1, w - 1);
-					const uint8_t *a = level.data() + ((size_t)y0 * w + x0) * 4, *b = level.data() + ((size_t)y0 * w + x1) * 4;
-					const uint8_t *c = level.data() + ((size_t)y1 * w + x0) * 4, *d = level.data() + ((size_t)y1 * w + x1) * 4;
-					uint8_t *o = next.data() + ((size_t)y * nw + x) * 4;
-					for (int i = 0; i < 4; i++)
-						o[i] = (uint8_t)((a[i] + b[i] + c[i] + d[i] + 2) >> 2);
-				}
-			}
-			level.swap(next);
-			w = nw;
-			h = nh;
-		}
-	}
-#endif
 }

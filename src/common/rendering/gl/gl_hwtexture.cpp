@@ -35,17 +35,17 @@
 #include "gl_samplers.h"
 #include "gl_hwtexture.h"
 #include "bctranscode.h"
-#include "etc2cache.h"
+#include "astccache.h"
 
 #include "image.h"
 #include "filesystem.h"
 
-EXTERN_CVAR(Int, gl_texture_etc2_transcode)
+EXTERN_CVAR(Int, gl_texture_astc_transcode)
 
 namespace OpenGLRenderer
 {
 
-static int UploadForcedETC2(const unsigned char* bgra, int w, int h, bool mipmaps, size_t *bytes = nullptr, uint64_t *chainHash = nullptr);
+static int UploadForcedASTC(const unsigned char* bgra, int w, int h, bool mipmaps, size_t *bytes = nullptr, uint64_t *chainHash = nullptr, int *astcFormat = nullptr);
 
 TexFilter_s TexFilter[] = {
 	{GL_NEAREST,					GL_NEAREST,		false},
@@ -78,7 +78,7 @@ void FHardwareTexture::TrackBytes(size_t bytes)
 //===========================================================================
 //
 // A world texture larger than gl_texture_maxsize (32-bit builds: 1024) at half the size until it fits: 2x2 pixels
-// averaged (1x2 / 2x1 at an odd edge), as the ETC2 encoder's mip levels. buffer then points into scaled.
+// averaged (1x2 / 2x1 at an odd edge), as the ASTC chains' mip levels. buffer then points into scaled.
 //
 //===========================================================================
 
@@ -242,27 +242,28 @@ unsigned int FHardwareTexture::CreateTexture(unsigned char * buffer, int w, int 
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, swapRB ? GL_RED : GL_BLUE);
 	}
 
-	// Forced ETC2: the textures with data (not the copies and render targets, the 1 byte ones, Selaco's lightmaps)
-	int etc2Levels = 0;
-	size_t etc2Bytes = 0;
-	uint64_t etc2Hash = 0;
+	// Forced ASTC: the textures with data (not the copies and render targets, the 1 byte ones, Selaco's lightmaps)
+	int astcLevels = 0;
+	size_t astcBytes = 0;
+	uint64_t astcHash = 0;
+	int astcFormat = 0;
 	if (firstCall && glBufferID == 0 && !noData && !noGLSwizzle && !noCompress && (glTextureBytes == 0 || glTextureBytes == 4))
-		etc2Levels = UploadForcedETC2(buffer, rw, rh, mipmap && TexFilter[gl_texture_filter].mipmapping && !forcenofilter, &etc2Bytes, &etc2Hash);
-	if (etc2Levels > 0 && etc2Hash != 0 && etc2SourceKey != 0 && etc2SourceTex != nullptr)
+		astcLevels = UploadForcedASTC(buffer, rw, rh, mipmap && TexFilter[gl_texture_filter].mipmapping && !forcenofilter, &astcBytes, &astcHash, &astcFormat);
+	if (astcLevels > 0 && astcHash != 0 && astcSourceKey != 0 && astcSourceTex != nullptr)
 	{
 		// (BindOrCreate's texture, its buffer made: the next upload takes this chain by source)
-		ETC2Cache::SourceRecord rec;
-		rec.chainHash = etc2Hash;
-		rec.chainSize = etc2Bytes;
+		ASTCCache::SourceRecord rec;
+		rec.chainHash = astcHash;
+		rec.chainSize = astcBytes;
 		rec.w = rw;
 		rec.h = rh;
-		rec.levels = etc2Levels;
-		rec.format = BCT_RGBA8_ETC2_EAC;
-		rec.stateSize = etc2SourceTex->SaveBufferState(rec.state, sizeof(rec.state));
-		if (rec.stateSize > 0) ETC2Cache::SourcePut(etc2SourceKey, rec);
+		rec.levels = astcLevels;
+		rec.format = astcFormat;
+		rec.stateSize = astcSourceTex->SaveBufferState(rec.state, sizeof(rec.state));
+		if (rec.stateSize > 0) ASTCCache::SourcePut(astcSourceKey, rec);
 	}
 
-	if (etc2Levels > 0)
+	if (astcLevels > 0)
 		;
 	else if (!firstCall && glBufferID > 0)
 		glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, rw, rh, sourcetype, GL_UNSIGNED_BYTE, buffer);
@@ -273,7 +274,7 @@ unsigned int FHardwareTexture::CreateTexture(unsigned char * buffer, int w, int 
 		sTextureUploads++;
 		size_t bytes = size_t(rw) * size_t(rh) * size_t(glTextureBytes >= 1 && glTextureBytes <= 4 ? glTextureBytes : 4);
 		if (mipmap && TexFilter[gl_texture_filter].mipmapping) bytes += bytes / 3;
-		TrackBytes(etc2Levels > 0 ? etc2Bytes : bytes);
+		TrackBytes(astcLevels > 0 ? astcBytes : bytes);
 	}
 
 	if (deletebuffer && buffer) free(buffer);
@@ -283,7 +284,7 @@ unsigned int FHardwareTexture::CreateTexture(unsigned char * buffer, int w, int 
 		glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
 	}
 
-	if (etc2Levels > 0)
+	if (astcLevels > 0)
 	{
 		mipmapped = true;	// (the levels it has; never glGenerateMipmap on a compressed texture)
 	}
@@ -373,142 +374,135 @@ void FHardwareTexture::CreateInvalid(int texUnit) {
 }
 
 
-static inline uint32_t GetFormatBlockSize(int format) {
-	// 8 byte blocks: BC1 (DXT1) and its ETC2 transcode (RGB8); 16: BC3, BC7, ETC2 RGBA8 EAC
-	return format == GL_COMPRESSED_RGB_S3TC_DXT1_EXT || format == GL_COMPRESSED_SRGB_S3TC_DXT1_EXT ||
-		format == BCT_RGBA_S3TC_DXT1 || format == BCT_SRGB_ALPHA_S3TC_DXT1 || format == BCT_RGB8_ETC2 || format == BCT_SRGB8_ETC2 ? 8 : 16;
+//===========================================================================
+//
+// The BC compressed images (DDS: BC1, BC3, BC7) are transcoded to ASTC (bctranscode.cpp: decoded, compressed again
+// with the app's astc-encoder) - always by default on Android (gl_texture_astc_transcode 1), else only where the GPU
+// lacks their format. ASTC's levels have sizes of their own (its footprint): the transcode is a new chain the upload
+// takes instead (PrepareCompressedUpload). A transcode is made once: it is kept in RAM and on disk (astccache.cpp)
+// and taken from there next time.
+//
+//===========================================================================
+
+//===========================================================================
+//
+// Forced ASTC (OpenGL ES: setForceASTCTextures, the launcher's choice): a texture with data uploaded as ASTC - the
+// launcher's footprint for a mipmapped texture, 4x4 for one without mips (what is looked at 1:1) - its mip levels
+// built on the CPU (glGenerateMipmap takes no compressed textures); made once, then from the ASTC cache. The texture
+// is bound. Returns the levels uploaded, 0 when not forced (or the upload failed: the caller uploads RGBA then).
+//
+//===========================================================================
+
+static bool ForcedASTC()
+{
+	return BCT_Available() && gl.texastc && gl.esversion > 0 && ASTCCache::ForceAll();
 }
 
-
-//===========================================================================
-//
-// The BC compressed images (DDS: BC1, BC3, BC7) on GPUs without their format (OpenGL ES: S3TC and BPTC are
-// rare there - Selaco's textures are BC7): transcoded in place to the ETC2 format with the same block size
-// (etcpak, bctranscode.cpp), the size and mip layout stay. A transcode is made once: it is kept in RAM and on
-// disk (etc2cache.cpp) and taken from there next time. Returns the format to upload the buffer in.
-//
-//===========================================================================
-
-//===========================================================================
-//
-// Forced ETC2 (OpenGL ES: setForceETC2Textures, on by default; desktop GL: gl_texture_etc2_transcode 1): a
-// texture with data uploaded as ETC2 RGBA8 EAC, a quarter of RGBA8's memory, its mip levels built on the CPU
-// (glGenerateMipmap takes no compressed textures); made once, then from the ETC2 cache. The texture is bound.
-// Returns the levels uploaded, 0 when not forced.
-//
-//===========================================================================
-
-static bool ForcedETC2()
+static int UploadForcedASTC(const unsigned char* bgra, int w, int h, bool mipmaps, size_t *bytes, uint64_t *chainHash, int *astcFormat)
 {
-	return BCT_Available() && gl.texetc2 && ((gl.esversion > 0 && ETC2Cache::ForceAll()) || gl_texture_etc2_transcode == 1);
-}
-
-static int UploadForcedETC2(const unsigned char* bgra, int w, int h, bool mipmaps, size_t *bytes, uint64_t *chainHash)
-{
-	if (bgra == nullptr || w <= 0 || h <= 0 || !ForcedETC2())
+	if (bgra == nullptr || w <= 0 || h <= 0 || !ForcedASTC())
 		return 0;
 	const int levels = mipmaps ? BCT_FullMipLevels(w, h) : 1;
-	std::vector<uint8_t> etc2;
-	ETC2Cache::EncodeBGRA(bgra, w, h, levels, etc2, chainHash);
+	const int format = BCT_ForcedASTCFormat(mipmaps);
+	std::vector<uint8_t> astc;
+	if (format == 0 || !ASTCCache::EncodeBGRA(bgra, w, h, levels, format, astc, chainHash))
+		return 0;
 
+	glGetError();	// (what came before is not this upload's)
 	size_t pos = 0;
 	int lw = w, lh = h;
 	for (int level = 0; level < levels; level++)
 	{
-		const size_t size = (size_t)std::max(1, (lw + 3) / 4) * std::max(1, (lh + 3) / 4) * 16;
-		glCompressedTexImage2D(GL_TEXTURE_2D, level, BCT_RGBA8_ETC2_EAC, lw, lh, 0, (GLsizei)size, etc2.data() + pos);
+		const size_t size = BCT_LevelSize(format, lw, lh);
+		glCompressedTexImage2D(GL_TEXTURE_2D, level, format, lw, lh, 0, (GLsizei)size, astc.data() + pos);
 		pos += size;
 		lw = std::max(1, lw >> 1);
 		lh = std::max(1, lh >> 1);
 	}
+	if (glGetError() != GL_NO_ERROR)
+	{
+		if (chainHash) *chainHash = 0;
+		return 0;	// (the caller's glTexImage2D and glGenerateMipmap define every level again)
+	}
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, levels - 1);
 	if (bytes) *bytes = pos;
+	if (astcFormat) *astcFormat = format;
 	if (gl.esversion > 0)
 	{
-		// the ETC2 data is in RGBA order: no red / blue swizzle
+		// the ASTC data is in RGBA order: no red / blue swizzle
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_RED);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_BLUE);
 	}
 	return levels;
 }
 
-// Whether a BC image in this format is transcoded to ETC2 (the GPU does not take the format)
-static bool TranscodesToETC2(int format)
+// Whether a BC image in this format is transcoded to ASTC: always with gl_texture_astc_transcode 1 (Android's default),
+// else where the GPU does not take the format
+static bool TranscodesToASTC(int format)
 {
 	const int kind = BCT_Kind(format);
-	if (kind == 0 || !BCT_Available() || !gl.texetc2)
+	if (kind == 0 || !BCT_Available() || !gl.texastc)
 		return false;
 	const bool supported = kind == 7 ? gl.texbptc : (gl.texs3tc && (!BCT_IsSRGB(format) || gl.texs3tcsrgb));
-	return !(supported && gl_texture_etc2_transcode == 0);	// (the GPU takes the BC format: kept)
+	return !(supported && gl_texture_astc_transcode == 0);	// (the GPU takes the BC format and may keep it)
 }
 
-int PrepareCompressedUpload(unsigned char* buffer, size_t totalSize, int w, int h, int numMips, int format, uint64_t *chainHash)
+int PrepareCompressedUpload(unsigned char *&buffer, size_t &totalSize, int w, int h, int &numMips, int format, bool world,
+	std::vector<uint8_t> &storage, uint64_t *chainHash)
 {
 	if (chainHash) *chainHash = 0;
-	if (buffer == nullptr || totalSize == 0 || !TranscodesToETC2(format))
+	if (buffer == nullptr || totalSize == 0 || !TranscodesToASTC(format))
 		return format;
-
-	const bool cached = ETC2Cache::Enabled();
-	uint64_t hash = 0;
-	if (cached)
-	{
-		hash = ETC2Cache::Hash(buffer, totalSize, w, h, format, numMips);
-		if (ETC2Cache::Get(hash, buffer, totalSize))
-		{
-			if (chainHash) *chainHash = hash;
-			return BCT_ETC2Format(format);
-		}
-	}
-	if (ETC2Cache::Transcode(buffer, totalSize, w, h, numMips, format) <= 0)
-		return format;
-	if (cached)
-	{
-		ETC2Cache::Put(hash, buffer, totalSize);
-		if (chainHash) *chainHash = hash;
-	}
-	return BCT_ETC2Format(format);
+	const int astcFormat = BCT_ASTCFormat(format, world);
+	const int levels = ASTCCache::TranscodeBC(buffer, totalSize, w, h, std::max(numMips, 1), format, astcFormat, storage, chainHash);
+	if (levels <= 0)
+		return format;	// (nothing transcoded: the BC chain as it is, which a GPU without the format shows black)
+	buffer = storage.data();
+	totalSize = storage.size();
+	numMips = levels;
+	return astcFormat;
 }
 
 //===========================================================================
 //
-// By source (ETC2Cache::SourceKey): a DDS's transcode is the same for the same lump and level skipping
+// By source (ASTCCache::SourceKey): a DDS's transcode is the same for the same lump and level skipping
 // (CreateCompressedTexture: gl_texture_quality, gl_texture_maxsize) and GPU size; a texture made from its buffer
-// (BindOrCreate) has the same forced ETC2 chain for the same buffer key (FTexture::BufferSourceKey) and upload
+// (BindOrCreate) has the same forced ASTC chain for the same buffer key (FTexture::BufferSourceKey) and upload
 // (CreateTexture: the gl_texture_maxsize halving, the GPU's size, the levels). An earlier upload's record gives the
-// chain: the lump is not read, the image not decoded.
+// chain: the lump is not read, the image not decoded. (The encoder's revision and settings are in every key.)
 //
 //===========================================================================
 
 static uint64_t CompressedSourceKey(FImageSource *src, int format, bool noMips, bool reduceQuality, bool world)
 {
-	if (!TranscodesToETC2(format))
+	if (!TranscodesToASTC(format))
 		return 0;
 	const int32_t params[] = { 0x53444c47 /* GLDS */, format, src->GetWidth(), src->GetHeight(), noMips, reduceQuality, world,
 		hw_TextureQuality(), (int32_t)gl_texture_maxsize, gl.max_texturesize };
-	return ETC2Cache::SourceKey(src->LumpNum(), params, sizeof(params));
+	return ASTCCache::SourceKey(src->LumpNum(), params, sizeof(params));
 }
 
-uint64_t FHardwareTexture::ETC2SourceKey(FTexture *tex, int translation, int flags, bool mipmap, bool nofilter)
+uint64_t FHardwareTexture::ASTCSourceKey(FTexture *tex, int translation, int flags, bool mipmap, bool nofilter)
 {
-	if (tex == nullptr || tex->isHardwareCanvas() || (flags & CTF_Indexed) || tex->GetNoCompress() || !ForcedETC2())
+	if (tex == nullptr || tex->isHardwareCanvas() || (flags & CTF_Indexed) || tex->GetNoCompress() || !ForcedASTC())
 		return 0;
 	const int32_t params[] = { 0x4c47 /* GL */, (int32_t)gl_texture_maxsize, gl.max_texturesize, mipmap,
 		mipmap && TexFilter[gl_texture_filter].mipmapping && !nofilter };
 	return tex->BufferSourceKey(translation, flags | CTF_ProcessData, params, sizeof(params));
 }
 
-bool FHardwareTexture::HasETC2Source(FTexture *tex, int translation, int flags, bool noMips)
+bool FHardwareTexture::HasASTCSource(FTexture *tex, int translation, int flags, bool noMips)
 {
 	// (PrecacheMaterial's BindOrCreate: a new texture, noMips its filter)
-	return ETC2Cache::SourceHas(ETC2SourceKey(tex, translation, flags, !noMips, noMips));
+	return ASTCCache::SourceHas(ASTCSourceKey(tex, translation, flags, !noMips, noMips));
 }
 
-bool FHardwareTexture::CreateFromETC2Source(FTexture *tex, uint64_t key, int texunit)
+bool FHardwareTexture::CreateFromASTCSource(FTexture *tex, uint64_t key, int texunit)
 {
-	ETC2Cache::SourceRecord rec;
+	ASTCCache::SourceRecord rec;
 	std::vector<uint8_t> chain;
-	if (!ETC2Cache::SourceGet(key, rec, chain) || rec.format != BCT_RGBA8_ETC2_EAC || rec.w > gl.max_texturesize ||
-		rec.h > gl.max_texturesize || chain.size() != BCT_ETC2ChainSize(rec.w, rec.h, rec.levels) ||
+	if (!ASTCCache::SourceGet(key, rec, chain) || !BCT_IsASTC(rec.format) || rec.w > gl.max_texturesize ||
+		rec.h > gl.max_texturesize || chain.size() != BCT_ChainSize(rec.format, rec.w, rec.h, rec.levels) ||
 		!tex->RestoreBufferState(rec.state, rec.stateSize))
 		return false;
 
@@ -523,8 +517,8 @@ bool FHardwareTexture::CreateFromETC2Source(FTexture *tex, uint64_t key, int tex
 	int lw = rec.w, lh = rec.h;
 	for (int level = 0; level < rec.levels; level++)
 	{
-		const size_t size = (size_t)std::max(1, (lw + 3) / 4) * std::max(1, (lh + 3) / 4) * 16;
-		glCompressedTexImage2D(GL_TEXTURE_2D, level, BCT_RGBA8_ETC2_EAC, lw, lh, 0, (GLsizei)size, chain.data() + pos);
+		const size_t size = BCT_LevelSize(rec.format, lw, lh);
+		glCompressedTexImage2D(GL_TEXTURE_2D, level, rec.format, lw, lh, 0, (GLsizei)size, chain.data() + pos);
 		pos += size;
 		lw = std::max(1, lw >> 1);
 		lh = std::max(1, lh >> 1);
@@ -532,7 +526,7 @@ bool FHardwareTexture::CreateFromETC2Source(FTexture *tex, uint64_t key, int tex
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, rec.levels - 1);
 	if (gl.esversion > 0)
 	{
-		// the ETC2 data is in RGBA order: no red / blue swizzle
+		// the ASTC data is in RGBA order: no red / blue swizzle
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_RED);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_BLUE);
 	}
@@ -548,12 +542,12 @@ bool FHardwareTexture::CreateFromETC2Source(FTexture *tex, uint64_t key, int tex
 
 int SkipCompressedLevels(unsigned char *&buffer, size_t &totalSize, int &w, int &h, int &numMips, int format, int skip)
 {
-	const size_t blockSize = GetFormatBlockSize(format);
-	auto levelBytes = [blockSize](int lw, int lh) { return (size_t)std::max(1, (lw + 3) / 4) * std::max(1, (lh + 3) / 4) * blockSize; };
 	int skipped = 0;
-	while (skipped < skip && numMips > 1 && levelBytes(w, h) < totalSize)
+	while (skipped < skip && numMips > 1 && BCT_LevelSize(format, w, h) < totalSize)
 	{
-		const size_t size = levelBytes(w, h);
+		const size_t size = BCT_LevelSize(format, w, h);
+		if (size == 0)
+			break;	// (a format of unknown level sizes: nothing left out)
 		buffer += size;
 		totalSize -= size;
 		w = std::max(1, w >> 1);
@@ -575,11 +569,21 @@ unsigned int FHardwareTexture::BackgroundCreateCompressedTexture(GLsync* fence, 
 			hw_TextureSkipLevels(w, h, numMips, allowQualityReduction, world && numMips > 1 && !forceNoMips)) > 0)
 		{
 			totalSize = (uint32_t)chainSize;
-			dataSize = (uint32_t)((size_t)std::max(1, (w + 3) / 4) * std::max(1, (h + 3) / 4) * GetFormatBlockSize(format));
+			dataSize = (uint32_t)BCT_LevelSize(format, w, h);
 		}
 	}
-	format = PrepareCompressedUpload(buffer, totalSize, w, h, numMips, format);
-	uint32_t blockSize = GetFormatBlockSize(format);
+	// (a BC image to ASTC: its chain in astcChain from here on; the world's footprint for a mipmapped texture)
+	std::vector<uint8_t> astcChain;
+	{
+		size_t chainSize = totalSize;
+		const int uploadFormat = PrepareCompressedUpload(buffer, chainSize, w, h, numMips, format, numMips > 1 && !forceNoMips, astcChain);
+		if (uploadFormat != format)
+		{
+			format = uploadFormat;
+			totalSize = (uint32_t)chainSize;
+			dataSize = (uint32_t)BCT_LevelSize(format, w, h);
+		}
+	}
 
 	glGetError();
 
@@ -639,7 +643,7 @@ unsigned int FHardwareTexture::BackgroundCreateCompressedTexture(GLsync* fence, 
 
 		mipWidth = std::max(1u, (mipWidth >> 1));
 		mipHeight = std::max(1u, (mipHeight >> 1));
-		mipSize = std::max(1u, ((mipWidth + 3) / 4)) * std::max(1u, ((mipHeight + 3) / 4)) * blockSize;
+		mipSize = BCT_LevelSize(format, (int)mipWidth, (int)mipHeight);
 	}
 
 	if (forceNoMips) {
@@ -677,27 +681,34 @@ unsigned int FHardwareTexture::CreateCompressedTexture(unsigned char* buffer, ui
 			hw_TextureSkipLevels(w, h, numMips, allowQualityReduction, world && numMips > 1 && !forceNoMips)) > 0)
 		{
 			totalSize = (uint32_t)chainSize;
-			dataSize = (uint32_t)((size_t)std::max(1, (w + 3) / 4) * std::max(1, (h + 3) / 4) * GetFormatBlockSize(format));
+			dataSize = (uint32_t)BCT_LevelSize(format, w, h);
 		}
 	}
+	// (a BC image to ASTC: its chain in astcChain from here on; the world's footprint for a mipmapped texture)
+	std::vector<uint8_t> astcChain;
 	{
 		uint64_t chainHash = 0;
-		const int bcFormat = format;
-		format = PrepareCompressedUpload(buffer, totalSize, w, h, numMips, format, &chainHash);
-		if (sourceKey != 0 && chainHash != 0 && format != bcFormat)
+		size_t chainSize = totalSize;
+		const int uploadFormat = PrepareCompressedUpload(buffer, chainSize, w, h, numMips, format, numMips > 1 && !forceNoMips, astcChain, &chainHash);
+		if (uploadFormat != format)
 		{
-			// (the next upload of the lump takes this transcode by source)
-			ETC2Cache::SourceRecord rec;
-			rec.chainHash = chainHash;
-			rec.chainSize = totalSize;
-			rec.w = w;
-			rec.h = h;
-			rec.levels = std::max(numMips, 1);
-			rec.format = format;
-			ETC2Cache::SourcePut(sourceKey, rec);
+			format = uploadFormat;
+			totalSize = (uint32_t)chainSize;
+			dataSize = (uint32_t)BCT_LevelSize(format, w, h);
+			if (sourceKey != 0 && chainHash != 0)
+			{
+				// (the next upload of the lump takes this transcode by source)
+				ASTCCache::SourceRecord rec;
+				rec.chainHash = chainHash;
+				rec.chainSize = totalSize;
+				rec.w = w;
+				rec.h = h;
+				rec.levels = std::max(numMips, 1);
+				rec.format = format;
+				ASTCCache::SourcePut(sourceKey, rec);
+			}
 		}
 	}
-	uint32_t blockSize = GetFormatBlockSize(format);
 	
 	glGetError();
 
@@ -764,7 +775,7 @@ unsigned int FHardwareTexture::CreateCompressedTexture(unsigned char* buffer, ui
 
 			mipWidth = std::max(1u, (mipWidth >> 1));
 			mipHeight = std::max(1u, (mipHeight >> 1));
-			mipSize = (size_t)std::max(1u, ((mipWidth + 3) / 4)) * std::max(1u, ((mipHeight + 3) / 4)) * blockSize;
+			mipSize = BCT_LevelSize(format, (int)mipWidth, (int)mipHeight);
 		}
 
 	if (forceNoMips) {
@@ -862,21 +873,21 @@ unsigned int FHardwareTexture::BackgroundCreateTexture(GLsync* fence, unsigned c
 	}
 
 
-	// Forced ETC2 (see UploadForcedETC2)
-	size_t etc2Bytes = 0;
-	const int etc2Levels = indexed ? 0 : UploadForcedETC2(buffer, rw, rh, mipmap && TexFilter[gl_texture_filter].mipmapping && !forceNoMips, &etc2Bytes);
-	if (etc2Levels == 0)
+	// Forced ASTC (see UploadForcedASTC)
+	size_t astcBytes = 0;
+	const int astcLevels = indexed ? 0 : UploadForcedASTC(buffer, rw, rh, mipmap && TexFilter[gl_texture_filter].mipmapping && !forceNoMips, &astcBytes);
+	if (astcLevels == 0)
 	{
 		glTexImage2D(GL_TEXTURE_2D, 0, texformat, rw, rh, 0, sourcetype, GL_UNSIGNED_BYTE, buffer);
 		glInfo.bytes = size_t(rw) * size_t(rh) * (indexed ? 1 : 4);
 		if (mipmap && TexFilter[gl_texture_filter].mipmapping && !forceNoMips) glInfo.bytes += glInfo.bytes / 3;
 	}
 	else
-		glInfo.bytes = etc2Bytes;
+		glInfo.bytes = astcBytes;
 
 	if (deletebuffer && buffer) free(buffer);
 
-	if (etc2Levels > 0)
+	if (astcLevels > 0)
 	{
 		glInfo.mipmapped = true;
 	}
@@ -1070,17 +1081,17 @@ bool FHardwareTexture::BindOrCreate(FTexture *tex, int texunit, int clampmode, i
 		
 		// Create this texture
 		FImageSource* src = tex->GetImage();
-		// By source: the ETC2 transcode an earlier upload of the lump made, the lump neither read nor hashed
+		// By source: the ASTC transcode an earlier upload of the lump made, the lump neither read nor hashed
 		const uint64_t compressedKey = src && src->IsGPUOnly() ?
 			CompressedSourceKey(src, src->getGLFormat(), noMips || forcenofilter, (flags & CTF_ReduceQuality) != 0, needmipmap) : 0;
-		ETC2Cache::SourceRecord compressedRec;
+		ASTCCache::SourceRecord compressedRec;
 		std::vector<uint8_t> compressedChain;
-		if (compressedKey != 0 && ETC2Cache::SourceGet(compressedKey, compressedRec, compressedChain) &&
-			compressedRec.format == BCT_ETC2Format(src->getGLFormat()))
+		if (compressedKey != 0 && ASTCCache::SourceGet(compressedKey, compressedRec, compressedChain) &&
+			BCT_IsASTC(compressedRec.format) &&
+			compressedChain.size() == BCT_ChainSize(compressedRec.format, compressedRec.w, compressedRec.h, compressedRec.levels))
 		{
-			// (the levels are skipped already, the chain is ETC2: nothing left out, nothing transcoded)
-			const uint32_t level0 = (uint32_t)((size_t)std::max(1, (compressedRec.w + 3) / 4) * std::max(1, (compressedRec.h + 3) / 4) *
-				GetFormatBlockSize(compressedRec.format));
+			// (the levels are skipped already, the chain is ASTC: nothing left out, nothing transcoded)
+			const uint32_t level0 = (uint32_t)BCT_LevelSize(compressedRec.format, compressedRec.w, compressedRec.h);
 			unsigned int result = CreateCompressedTexture(compressedChain.data(), level0, (uint32_t)compressedChain.size(), compressedRec.w,
 				compressedRec.h, compressedRec.format, texunit, compressedRec.levels, "::BindOrCreate(Compressed)", noMips || forcenofilter, false, false);
 			if (result == 0) CreateInvalid(texunit);	// Too large for the hardware
@@ -1123,17 +1134,17 @@ bool FHardwareTexture::BindOrCreate(FTexture *tex, int texunit, int clampmode, i
 
 			if (!tex->isHardwareCanvas())
 			{
-				// Forced ETC2 by source: the chain of an earlier upload, the image not decoded
+				// Forced ASTC by source: the chain of an earlier upload, the image not decoded
 				const uint64_t sourceKey = glTexID == 0 && glBufferID == 0 && (glTextureBytes == 0 || glTextureBytes == 4) ?
-					ETC2SourceKey(tex, translation, flags, needmipmap, forcenofilter) : 0;
-				if (sourceKey != 0 && CreateFromETC2Source(tex, sourceKey, texunit))
+					ASTCSourceKey(tex, translation, flags, needmipmap, forcenofilter) : 0;
+				if (sourceKey != 0 && CreateFromASTCSource(tex, sourceKey, texunit))
 				{
 					if (forcenofilter && clampmode <= CLAMP_XY) clampmode += CLAMP_NOFILTER - CLAMP_NONE;
 					GLRenderer->mSamplerManager->Bind(texunit, clampmode, 255);
 					return true;
 				}
-				etc2SourceKey = sourceKey;	// (CreateTexture records the chain)
-				etc2SourceTex = tex;
+				astcSourceKey = sourceKey;	// (CreateTexture records the chain)
+				astcSourceTex = tex;
 				texbuffer = tex->CreateTexBuffer(translation, flags | CTF_ProcessData);
 				w = texbuffer.mWidth;
 				h = texbuffer.mHeight;
@@ -1145,8 +1156,8 @@ bool FHardwareTexture::BindOrCreate(FTexture *tex, int texunit, int clampmode, i
 			}
 			noCompress = tex->GetNoCompress();
 			const unsigned int created = CreateTexture(texbuffer.mBuffer, w, h, texunit, needmipmap, "FHardwareTexture.BindOrCreate");
-			etc2SourceKey = 0;
-			etc2SourceTex = nullptr;
+			astcSourceKey = 0;
+			astcSourceTex = nullptr;
 			if (!created)
 			{
 				// could not create texture

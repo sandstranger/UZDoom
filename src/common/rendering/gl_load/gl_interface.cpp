@@ -163,11 +163,12 @@ static void LoadESCapabilities()
 	gl.texbptc = CheckExtension("GL_EXT_texture_compression_bptc");
 	// S3TC (BC1, BC3): ANGLE names it its own way - GL_EXT_texture_compression_dxt1 and GL_ANGLE_texture_compression_dxt5
 	// (dxt3 too), not GL_EXT_texture_compression_s3tc - with the same formats (0x83F0-0x83F3): the BC images (Selaco's)
-	// are kept as they are there too, not transcoded to ETC2
+	// are taken there too (with gl_texture_astc_transcode 0; Android transcodes every BC image to ASTC by default)
 	gl.texs3tc = CheckExtension("GL_EXT_texture_compression_s3tc") ||
 		(CheckExtension("GL_EXT_texture_compression_dxt1") && CheckExtension("GL_ANGLE_texture_compression_dxt5"));
 	gl.texs3tcsrgb = CheckExtension("GL_EXT_texture_compression_s3tc_srgb");
-	gl.texetc2 = true;
+	// ASTC LDR: core in OpenGL ES 3.2, the context this renderer runs on (the extension too, should a driver list it)
+	gl.texastc = gl.esversion >= 320 || CheckExtension("GL_KHR_texture_compression_astc_ldr");
 	gl.colorbuffer32f = CheckExtension("GL_EXT_color_buffer_float");
 	gl.colorbuffer16f = gl.colorbuffer32f || CheckExtension("GL_EXT_color_buffer_half_float");
 
@@ -292,7 +293,7 @@ void gl_LoadExtensions()
 	gl.texs3tc = !!(gl.flags & RFL_TEXTURE_COMPRESSION_S3TC);
 	gl.texs3tcsrgb = gl.texs3tc;
 	gl.texbptc = gl_version >= 4.2f || CheckExtension("GL_ARB_texture_compression_bptc");
-	gl.texetc2 = gl_version >= 4.3f || CheckExtension("GL_ARB_ES3_compatibility");
+	gl.texastc = CheckExtension("GL_KHR_texture_compression_astc_ldr");
 
 	if (CheckExtension("GL_ATI_meminfo")) gl.flags |= RFL_ATI_MEM;
 	if (CheckExtension("GL_NVX_gpu_memory_info")) gl.flags |= RFL_NV_MEM;

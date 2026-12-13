@@ -1,7 +1,7 @@
 /*
-** etc2cache.cpp
-** The ETC2 transcodes of the BC images (OpenGL ES without the BC formats): a RAM LRU and a disk cache, so that an
-** image is transcoded with etcpak only once. A cache file: EtcCacheHeader, then the data.
+** astccache.cpp
+** The ASTC chains of the BC images (transcoded) and of the uncompressed images (forced): a RAM LRU and a disk cache, so
+** that an image is compressed with the app's astc-encoder only once. A cache file: CacheFileHeader, then the data.
 **
 ** The state lives on the heap and is never destroyed: the writer thread may still wait on its condition variable
 ** when the process exits (destroying it, or a joinable std::thread, at exit is undefined / std::terminate).
@@ -24,12 +24,15 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
-#include "etc2cache.h"
+#include "astccache.h"
 #include "filesystem.h"
 #include "bctranscode.h"
 #include "c_cvars.h"
 #include "i_specialpaths.h"
 #include "printf.h"
+#ifdef UZDOOM_ASTC
+#include "AstcTextures.h"
+#endif
 
 namespace
 {
@@ -52,21 +55,26 @@ namespace
 	std::atomic<int> DiskLimitMB{ 4096 }, RamLimitMB{ sizeof(void *) == 4 ? 16 : 128 };
 }
 
-// (testing the paths on a GPU with the BC formats) 0: BC kept where the GPU takes it, 1: always transcoded to ETC2,
-// 2: the GLES renderer decodes them (its OpenGL ES 2 path)
-CVAR(Int, gl_texture_etc2_transcode, 0, 0)
+// The BC images (DDS): 0: kept where the GPU takes their format, transcoded to ASTC where not; 1: always transcoded to
+// ASTC, whatever the GPU takes (Android's default, the launcher's choice); 2: the GLES renderer decodes them (its
+// OpenGL ES 2 path)
+#ifdef __ANDROID__
+CVAR(Int, gl_texture_astc_transcode, 1, 0)
+#else
+CVAR(Int, gl_texture_astc_transcode, 0, 0)
+#endif
 
-CUSTOM_CVAR(Bool, gl_texture_etc2_cache, true, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
+CUSTOM_CVAR(Bool, gl_texture_astc_cache, true, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
 {
 	CacheOn.store(self, std::memory_order_relaxed);
 }
 // (MB) the disk cache's limit, the RAM cache's (0: no RAM copies)
-CUSTOM_CVAR(Int, gl_texture_etc2_cache_mb, 4096, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
+CUSTOM_CVAR(Int, gl_texture_astc_cache_mb, 4096, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
 {
 	if (self < 64) self = 64;
 	else DiskLimitMB.store(self, std::memory_order_relaxed);
 }
-CUSTOM_CVAR(Int, gl_texture_etc2_ramcache_mb, sizeof(void *) == 4 ? 16 : 128, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
+CUSTOM_CVAR(Int, gl_texture_astc_ramcache_mb, sizeof(void *) == 4 ? 16 : 128, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
 {
 	if (self < 0) self = 0;
 	else RamLimitMB.store(self, std::memory_order_relaxed);
@@ -76,31 +84,37 @@ namespace
 {
 	namespace fs = std::filesystem;
 
-	struct EtcCacheHeader
+	struct CacheFileHeader
 	{
-		char magic[4];		// "UZE2"
+		char magic[4];		// "UZA1"
 		uint32_t version;
 		uint64_t hash;
 		uint64_t size;		// of the data that follows
 	};
-	static_assert(sizeof(EtcCacheHeader) == 24, "no padding in the header");
+	static_assert(sizeof(CacheFileHeader) == 24, "no padding in the header");
 	const uint32_t CacheVersion = 1;
 	// (a source record: "UZSR". Bump when what an upload by source makes changes in a way its key does not tell.
-	// 2: the chains keyed on the encoder's revision too, EncoderRevision: the records of 1 name the old chains)
-	const uint32_t SourceVersion = 2;
-	// Bump when the ETC2 the encoder makes of the same data changes: every chain is found by a hash this is part of
-	// (Hash), the old ones are evicted unused. 2: etcpak's indices chosen again against the decoder's clamped values,
-	// pure black and white exact (the app's etcpak: app/src/main/jni/etcpaksources/Etc2ExactIndices.cpp); 1 (not
-	// hashed): etcpak as it is.
-	const uint32_t EncoderRevision = 2;
+	// 3: the chains are ASTC; 2: ETC2 keyed on etcpak's revision; 1: ETC2 as etcpak made it)
+	const uint32_t SourceVersion = 3;
+	// The encoder's revision and settings (astc-encoder's version, AstcTextures' revision, the launcher's quality and
+	// footprint): part of every chain's hash, another encoder or setting makes other keys and the old chains are
+	// evicted unused
+	uint32_t EncoderRevision()
+	{
+#ifdef UZDOOM_ASTC
+		return astctex::EncoderRevision();
+#else
+		return 0;
+#endif
+	}
 	const size_t MaxQueuedJobs = 64;
-	// (each queued write holds a copy of its texture: a level's worth of transcodes must not pile up in memory while
-	// the writer catches up - a 2048 x 2048 chain is 5.3 MB)
+	// (each queued write holds a copy of its texture: a level's worth of chains must not pile up in memory while the
+	// writer catches up - a 2048 x 2048 4x4 chain is 5.3 MB)
 	const size_t MaxQueuedBytes = sizeof(void *) == 4 ? (size_t(32) << 20) : (size_t(128) << 20);
 
 	// launcher settings (Android, JNA from its own thread): published atomically, the folder never freed
 	std::atomic<int> LauncherEnable{ -1 };	// -1: not given (the CVAR decides)
-	std::atomic<bool> ForceETC2{ true };
+	std::atomic<bool> ForceASTC{ false };
 	std::atomic<const char *> LauncherDir{ nullptr };
 
 	struct RamEntry
@@ -139,7 +153,7 @@ namespace
 	std::string FilePath(const std::string &dir, uint64_t hash)
 	{
 		char name[32];
-		snprintf(name, sizeof(name), "%016llx.etc2", (unsigned long long)hash);
+		snprintf(name, sizeof(name), "%016llx.astc", (unsigned long long)hash);
 		return dir + "/" + name;
 	}
 
@@ -155,13 +169,13 @@ namespace
 	struct SourceState
 	{
 		std::mutex mutex;
-		std::unordered_map<uint64_t, ETC2Cache::SourceRecord> records;
+		std::unordered_map<uint64_t, ASTCCache::SourceRecord> records;
 		std::unordered_set<uint64_t> missing;
 		std::unordered_map<std::string, std::pair<int64_t, int64_t>> stamps;	// (-1: not a file)
 	};
 	SourceState &Src = *new SourceState;	// (never destroyed, like the state above)
 
-	bool SourceRecordValid(const ETC2Cache::SourceRecord &rec)
+	bool SourceRecordValid(const ASTCCache::SourceRecord &rec)
 	{
 		return rec.chainSize > 0 && rec.chainSize <= (uint64_t(256) << 20) && rec.w > 0 && rec.w <= 16384 && rec.h > 0 &&
 			rec.h <= 16384 && rec.levels > 0 && rec.levels <= 16 && rec.stateSize <= sizeof(rec.state);
@@ -189,7 +203,7 @@ namespace
 		if (launcherDir != nullptr && *launcherDir)
 			S.dir = launcherDir;
 		else
-			S.dir = (M_GetCachePath(true) + "/etc2cache").GetChars();
+			S.dir = (M_GetCachePath(true) + "/astccache").GetChars();
 		std::error_code ec;
 		fs::create_directories(S.dir, ec);
 		fs::create_directories(S.dir + "/source", ec);
@@ -197,9 +211,10 @@ namespace
 		for (fs::directory_iterator it(S.dir, ec), end; !ec && it != end; it.increment(ec))
 		{
 			std::error_code ec2;
-			if (it->path().extension() == ".tmp")
+			// (.etc2: the ETC2 chains of the builds before ASTC, never read again)
+			if (it->path().extension() == ".tmp" || it->path().extension() == ".etc2")
 				fs::remove(it->path(), ec2);
-			else if (it->path().extension() == ".etc2")
+			else if (it->path().extension() == ".astc")
 			{
 				auto size = it->file_size(ec2);
 				if (!ec2) S.diskBytes += size;
@@ -209,7 +224,10 @@ namespace
 		S.diskReady = true;
 		Counters.folderFiles += files;
 		Counters.folderNS += StatNow() - startNS;
-		Printf("ETC2 texture cache: %s, %llu MB\n", S.dir.c_str(), (unsigned long long)(S.diskBytes >> 20));
+		Printf("ASTC texture cache: %s, %llu MB\n", S.dir.c_str(), (unsigned long long)(S.diskBytes >> 20));
+#ifdef UZDOOM_ASTC
+		Printf("%s\n", astctex::Describe());
+#endif
 	}
 
 	// Over the limit: the least recently used fifth of the files goes (writer thread)
@@ -227,7 +245,7 @@ namespace
 		std::error_code ec;
 		for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
 		{
-			if (it->path().extension() != ".etc2") continue;
+			if (it->path().extension() != ".astc") continue;
 			std::error_code ec2, ec3;
 			auto time = it->last_write_time(ec2);
 			auto size = it->file_size(ec3);
@@ -252,8 +270,8 @@ namespace
 		const std::string tmp = path + ".tmp";
 		FILE *f = fopen(tmp.c_str(), "wb");
 		if (f == nullptr) return;
-		EtcCacheHeader h;
-		memcpy(h.magic, job.record ? "UZSR" : "UZE2", 4);
+		CacheFileHeader h;
+		memcpy(h.magic, job.record ? "UZSR" : "UZA1", 4);
 		h.version = job.record ? SourceVersion : CacheVersion;
 		h.hash = job.hash;
 		h.size = job.data.size();
@@ -311,13 +329,13 @@ namespace
 	}
 }
 
-bool ETC2Cache::Enabled()
+bool ASTCCache::Enabled()
 {
 	const int launcher = LauncherEnable.load(std::memory_order_acquire);
 	return launcher >= 0 ? launcher != 0 : CacheOn.load(std::memory_order_relaxed);
 }
 
-uint64_t ETC2Cache::Hash(const void *bcData, size_t size, int w, int h, int bcFormat, int mips)
+uint64_t ASTCCache::Hash(const void *data, size_t size, int w, int h, int format, int mips, int astcFormat)
 {
 	const uint64_t startNS = StatNow();
 	struct Count
@@ -326,14 +344,14 @@ uint64_t ETC2Cache::Hash(const void *bcData, size_t size, int w, int h, int bcFo
 		~Count() { Counters.hashBytes += size; Counters.hashNS += StatNow() - startNS; }
 	} count{ startNS, size };
 	// FNV-1a over the data, then the description
-	const uint8_t *p = (const uint8_t *)bcData;
+	const uint8_t *p = (const uint8_t *)data;
 	uint64_t hash = 14695981039346656037ULL;
 	for (size_t i = 0; i < size; i++)
 	{
 		hash ^= p[i];
 		hash *= 1099511628211ULL;
 	}
-	const int32_t desc[5] = { w, h, bcFormat, mips, (int32_t)EncoderRevision };
+	const int32_t desc[6] = { w, h, format, mips, astcFormat, (int32_t)EncoderRevision() };
 	const uint8_t *d = (const uint8_t *)desc;
 	for (size_t i = 0; i < sizeof(desc); i++)
 	{
@@ -343,7 +361,7 @@ uint64_t ETC2Cache::Hash(const void *bcData, size_t size, int w, int h, int bcFo
 	return hash ^ (uint64_t)size;
 }
 
-bool ETC2Cache::Get(uint64_t hash, void *out, size_t size)
+bool ASTCCache::Get(uint64_t hash, void *out, size_t size)
 {
 	const uint64_t startNS = StatNow();
 	{
@@ -374,8 +392,8 @@ bool ETC2Cache::Get(uint64_t hash, void *out, size_t size)
 		Counters.readNS += StatNow() - startNS - (Counters.folderNS.load() - folderNS);
 		return false;
 	}
-	EtcCacheHeader h;
-	bool ok = fread(&h, sizeof(h), 1, f) == 1 && memcmp(h.magic, "UZE2", 4) == 0 && h.version == CacheVersion &&
+	CacheFileHeader h;
+	bool ok = fread(&h, sizeof(h), 1, f) == 1 && memcmp(h.magic, "UZA1", 4) == 0 && h.version == CacheVersion &&
 		h.hash == hash && h.size == size && fread(out, 1, size, f) == size;
 	fclose(f);
 	std::error_code ec;
@@ -394,9 +412,9 @@ bool ETC2Cache::Get(uint64_t hash, void *out, size_t size)
 	return true;
 }
 
-void ETC2Cache::Put(uint64_t hash, const void *etc2, size_t size)
+void ASTCCache::Put(uint64_t hash, const void *astc, size_t size)
 {
-	PutRam(hash, etc2, size);
+	PutRam(hash, astc, size);
 
 	std::lock_guard<std::mutex> lock(S.diskMutex);
 	StartDisk();
@@ -404,39 +422,116 @@ void ETC2Cache::Put(uint64_t hash, const void *etc2, size_t size)
 		return;	// (a full queue: this one is transcoded again next time)
 	if (S.writer == nullptr)
 		S.writer = new std::thread(WriterThread);	// (never destroyed, see above)
-	S.jobs.push_back({ hash, std::vector<uint8_t>((const uint8_t *)etc2, (const uint8_t *)etc2 + size) });
+	S.jobs.push_back({ hash, std::vector<uint8_t>((const uint8_t *)astc, (const uint8_t *)astc + size) });
 	S.jobBytes += size;
 	S.diskCV.notify_one();
 }
 
-bool ETC2Cache::ForceAll()
+bool ASTCCache::ForceAll()
 {
-	return ForceETC2.load(std::memory_order_relaxed);
+	return ForceASTC.load(std::memory_order_relaxed);
 }
 
-void ETC2Cache::EncodeBGRA(const uint8_t *bgra, int w, int h, int levels, std::vector<uint8_t> &out, uint64_t *chainHash)
+// (the BGRA images' hash: 'format' says what the data is, an uncompressed BGRA image)
+static const int BGRAImageFormat = 0x80E1;	// GL_BGRA
+
+bool ASTCCache::EncodeBGRA(const uint8_t *bgra, int w, int h, int levels, int astcFormat, std::vector<uint8_t> &out, uint64_t *chainHash)
 {
-	const size_t size = BCT_ETC2ChainSize(w, h, levels);
+	if (chainHash) *chainHash = 0;
+	const size_t size = BCT_ChainSize(astcFormat, w, h, levels);
+	if (bgra == nullptr || size == 0)
+	{
+		out.clear();
+		return false;
+	}
 	out.resize(size);
 	const bool cached = Enabled();
 	uint64_t hash = 0;
 	if (cached)
 	{
-		hash = Hash(bgra, (size_t)w * h * 4, w, h, BCT_RGBA8_ETC2_EAC, levels);
-		if (chainHash) *chainHash = hash;
+		hash = Hash(bgra, (size_t)w * h * 4, w, h, BGRAImageFormat, levels, astcFormat);
 		if (Get(hash, out.data(), size))
-			return;
+		{
+			if (chainHash) *chainHash = hash;
+			return true;
+		}
 	}
-	else if (chainHash) *chainHash = 0;
 	const uint64_t startNS = StatNow();
-	BCT_EncodeBGRAToETC2(bgra, w, h, levels, out.data());
+	const bool ok = BCT_EncodeBGRAToASTC(bgra, w, h, levels, astcFormat, out.data());
 	Counters.transcodes++;
 	Counters.transcodeNS += StatNow() - startNS;
+	if (!ok)
+	{
+		out.clear();
+		return false;
+	}
 	if (cached)
+	{
 		Put(hash, out.data(), size);
+		if (chainHash) *chainHash = hash;
+	}
+	return true;
 }
 
-uint64_t ETC2Cache::SourceKey(int lump, const void *params, size_t size)
+// The levels of a BC chain its data holds whole (BCT_TranscodeToASTC's walk): what its transcode will have
+static int BCLevelsIn(size_t totalSize, int w, int h, int numMips, int bcFormat)
+{
+	size_t pos = 0;
+	int levels = 0;
+	for (int level = 0; level < std::max(numMips, 1); level++)
+	{
+		const size_t bytes = BCT_LevelSize(bcFormat, w, h);
+		if (bytes == 0 || totalSize < pos || totalSize - pos < bytes)
+			break;
+		pos += bytes;
+		levels++;
+		w = std::max(1, w >> 1);
+		h = std::max(1, h >> 1);
+	}
+	return levels;
+}
+
+int ASTCCache::TranscodeBC(const uint8_t *data, size_t size, int w, int h, int numMips, int bcFormat, int astcFormat,
+	std::vector<uint8_t> &out, uint64_t *chainHash)
+{
+	if (chainHash) *chainHash = 0;
+	const int levels = BCLevelsIn(size, w, h, numMips, bcFormat);
+	const size_t chainSize = BCT_ChainSize(astcFormat, w, h, levels);
+	if (data == nullptr || levels == 0 || chainSize == 0)
+	{
+		out.clear();
+		return 0;
+	}
+	const bool cached = Enabled();
+	uint64_t hash = 0;
+	if (cached)
+	{
+		hash = Hash(data, size, w, h, bcFormat, numMips, astcFormat);
+		out.resize(chainSize);
+		if (Get(hash, out.data(), chainSize))
+		{
+			if (chainHash) *chainHash = hash;
+			return levels;
+		}
+	}
+	const uint64_t startNS = StatNow();
+	const int made = BCT_TranscodeToASTC(data, size, w, h, numMips, bcFormat, astcFormat, out);
+	Counters.transcodes++;
+	Counters.transcodeNS += StatNow() - startNS;
+	if (made != levels || out.size() != chainSize)
+	{
+		out.clear();	// (the encoder failed on a level: not uploaded as ASTC)
+		return 0;
+	}
+	if (cached)
+	{
+		Put(hash, out.data(), chainSize);
+		if (chainHash) *chainHash = hash;
+	}
+	return levels;
+}
+
+uint64_t ASTCCache::SourceKey(int lump, const void *params, size_t size)
 {
 	if (!Enabled() || lump < 0 || lump >= fileSystem.GetNumEntries())
 		return 0;
@@ -464,6 +559,8 @@ uint64_t ETC2Cache::SourceKey(int lump, const void *params, size_t size)
 	const int64_t length = fileSystem.FileLength(lump);
 	uint64_t key = 14695981039346656037ULL;
 	key = SourceHashBytes(key, &SourceVersion, sizeof(SourceVersion));
+	const uint32_t encoderRevision = EncoderRevision();	// (another encoder or setting: other chains, other records)
+	key = SourceHashBytes(key, &encoderRevision, sizeof(encoderRevision));
 	key = SourceHashBytes(key, archive, strlen(archive) + 1);
 	key = SourceHashBytes(key, &stamp.first, sizeof(stamp.first));
 	key = SourceHashBytes(key, &stamp.second, sizeof(stamp.second));
@@ -476,9 +573,9 @@ uint64_t ETC2Cache::SourceKey(int lump, const void *params, size_t size)
 namespace
 {
 	// The record of key: this run's, else from the disk
-	bool FindSourceRecord(uint64_t key, ETC2Cache::SourceRecord &rec)
+	bool FindSourceRecord(uint64_t key, ASTCCache::SourceRecord &rec)
 	{
-		if (key == 0 || !ETC2Cache::Enabled())
+		if (key == 0 || !ASTCCache::Enabled())
 			return false;
 		{
 			std::lock_guard<std::mutex> lock(Src.mutex);
@@ -500,7 +597,7 @@ namespace
 		bool ok = false;
 		if (FILE *f = fopen(path.c_str(), "rb"))
 		{
-			EtcCacheHeader h;
+			CacheFileHeader h;
 			ok = fread(&h, sizeof(h), 1, f) == 1 && memcmp(h.magic, "UZSR", 4) == 0 && h.version == SourceVersion && h.hash == key &&
 				h.size == sizeof(rec) && fread(&rec, sizeof(rec), 1, f) == 1 && SourceRecordValid(rec);
 			fclose(f);
@@ -512,13 +609,13 @@ namespace
 	}
 }
 
-bool ETC2Cache::SourceHas(uint64_t key)
+bool ASTCCache::SourceHas(uint64_t key)
 {
 	SourceRecord rec;
 	return FindSourceRecord(key, rec);
 }
 
-bool ETC2Cache::SourceGet(uint64_t key, SourceRecord &rec, std::vector<uint8_t> &chain)
+bool ASTCCache::SourceGet(uint64_t key, SourceRecord &rec, std::vector<uint8_t> &chain)
 {
 	if (!FindSourceRecord(key, rec))
 	{
@@ -539,7 +636,7 @@ bool ETC2Cache::SourceGet(uint64_t key, SourceRecord &rec, std::vector<uint8_t> 
 	return true;
 }
 
-void ETC2Cache::SourcePut(uint64_t key, const SourceRecord &rec)
+void ASTCCache::SourcePut(uint64_t key, const SourceRecord &rec)
 {
 	if (key == 0 || rec.chainHash == 0 || !SourceRecordValid(rec) || !Enabled())
 		return;
@@ -563,16 +660,7 @@ void ETC2Cache::SourcePut(uint64_t key, const SourceRecord &rec)
 	Counters.sourcePuts++;
 }
 
-int ETC2Cache::Transcode(unsigned char *buffer, size_t size, int w, int h, int mips, int format)
-{
-	const uint64_t startNS = StatNow();
-	const int result = BCT_TranscodeToETC2(buffer, size, w, h, mips, format);
-	Counters.transcodes++;
-	Counters.transcodeNS += StatNow() - startNS;
-	return result;
-}
-
-ETC2Cache::Stats ETC2Cache::TakeStats()
+ASTCCache::Stats ASTCCache::TakeStats()
 {
 	Stats s;
 	s.ramHits = Counters.ramHits.exchange(0);
@@ -592,8 +680,11 @@ ETC2Cache::Stats ETC2Cache::TakeStats()
 	return s;
 }
 
-bool ETC2Cache::TryClearRam()
+bool ASTCCache::TryClearRam()
 {
+#ifdef UZDOOM_ASTC
+	astctex::ReleaseMemory();	// (the encoder's idle contexts, ~10 MB each)
+#endif
 	std::unique_lock<std::mutex> lock(S.ramMutex, std::try_to_lock);
 	if (!lock.owns_lock() || S.ramList.empty())
 		return false;
@@ -603,7 +694,7 @@ bool ETC2Cache::TryClearRam()
 	return true;
 }
 
-void ETC2Cache::Shutdown()
+void ASTCCache::Shutdown()
 {
 	{
 		std::lock_guard<std::mutex> lock(S.diskMutex);
@@ -615,13 +706,13 @@ void ETC2Cache::Shutdown()
 }
 
 #ifdef __ANDROID__
-// JNA (the launcher's thread): the uncompressed textures forced to ETC2 RGBA8 EAC (a quarter of the memory) on the
-// OpenGL ES renderers - the GL renderer and the GLES renderer's GLES 3.0 path - or not. On by default. The BC images
-// (DDS) are not concerned: kept as they are where the GPU has their format, transcoded to ETC2 where not.
+// JNA (the launcher's thread): the uncompressed textures forced to ASTC (the launcher's footprint and quality) on the
+// OpenGL ES renderers - the GL renderer and the GLES renderer's GLES 3.2 path - or not. The BC images (DDS) are not
+// concerned: they are always transcoded to ASTC (gl_texture_astc_transcode).
 extern "C" __attribute__((used)) __attribute__((visibility("default")))
-void setForceETC2Textures(const int enable)
+void setForceASTCTextures(const int enable)
 {
-	ForceETC2.store(enable != 0, std::memory_order_relaxed);
+	ForceASTC.store(enable != 0, std::memory_order_relaxed);
 }
 
 // JNA (the launcher's thread): the cache on or off, and its folder (null or empty: the engine's cache folder). The

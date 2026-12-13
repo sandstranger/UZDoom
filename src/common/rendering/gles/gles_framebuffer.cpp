@@ -374,7 +374,7 @@ IHardwareTexture *OpenGLFrameBuffer::CreateHardwareTexture(int numchannels)
 
 bool OpenGLFrameBuffer::UploadsBySource(FTexture *tex, int translation, int scaleflags, bool noMips)
 {
-	return FHardwareTexture::HasETC2Source(tex, translation, scaleflags, noMips);
+	return FHardwareTexture::HasASTCSource(tex, translation, scaleflags, noMips);
 }
 
 void OpenGLFrameBuffer::PrecacheMaterial(FMaterial *mat, int translation)

@@ -657,11 +657,9 @@ if( ANDROID )
 	add_subdirectory( libraries/miniz )
 endif()
 
-# etcpak (submodule): BC -> ETC2 transcoding of compressed textures for GPUs without the BC formats - Android's only
-# (a PC's GPU takes the BC formats; without it bctranscode.cpp does nothing)
-if( ANDROID )
-	add_subdirectory( libraries/etcpak-lib )
-endif()
+# ASTC LDR (Android's only: BC -> ASTC transcoding and the forced compression, bctranscode.cpp): the parent project's
+# astctex target (the app's astc-encoder, app/src/main/jni/astcencsources), see src/CMakeLists.txt. A PC's GPU takes the
+# BC formats; without it bctranscode.cpp does nothing.
 
 if( NOT CMAKE_CROSSCOMPILING )
 	export(TARGETS ${CROSS_EXPORTS} FILE "${CMAKE_BINARY_DIR}/ImportExecutables.cmake" )

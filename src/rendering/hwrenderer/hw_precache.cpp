@@ -33,7 +33,7 @@
 #include "d_main.h"
 #include "selaco.h"
 #include "i_time.h"
-#include "etc2cache.h"
+#include "astccache.h"
 
 EXTERN_CVAR(Bool, gl_precache)
 EXTERN_CVAR(Bool, gl_precache_level)
@@ -169,7 +169,7 @@ void hw_unloadTexture(FGameTexture* tex) {
 
 void hw_PrecacheTexture(uint8_t *texhitlist, TMap<PClassActor*, bool> &actorhitlist)
 {
-	// (Selaco mode: the steps' times and the ETC2 cache's work, printed at the end)
+	// (Selaco mode: the steps' times and the ASTC cache's work, printed at the end)
 	const uint64_t startNS = I_nsTime();
 	uint64_t collectNS = 0, actorsNS = 0, markNS = 0, registerNS = 0, texturesNS = 0, endNS = 0;
 	unsigned precachedTextures = 0, precachedSprites = 0, builtModels = 0;
@@ -178,7 +178,7 @@ void hw_PrecacheTexture(uint8_t *texhitlist, TMap<PClassActor*, bool> &actorhitl
 	if (g_SelacoMode)
 	{
 		// (what came before is not this precache's)
-		ETC2Cache::TakeStats();
+		ASTCCache::TakeStats();
 		unsigned c; double m;
 		FTexture::TakeTexBufferStats(c, m);
 	}
@@ -455,7 +455,7 @@ void hw_PrecacheTexture(uint8_t *texhitlist, TMap<PClassActor*, bool> &actorhitl
 					auto layerTex = dynamic_cast<FImageTexture *>(layer.layerTexture);
 					if (layerTex == nullptr || layerTex->GetNoRemap0() || layerTex->isHardwareCanvas()) continue;
 					if (layerTex->HasHardwareTexture(0, layer.scaleFlags)) continue;	// (uploaded before)
-					if (screen->UploadsBySource(layerTex, 0, layer.scaleFlags, gtex->GetNoMipmaps())) continue;	// (its ETC2 chain by source)
+					if (screen->UploadsBySource(layerTex, 0, layer.scaleFlags, gtex->GetNoMipmaps())) continue;	// (its ASTC chain by source)
 					decodeList.Push(layerTex->GetImage());
 				}
 			}
@@ -550,8 +550,8 @@ void hw_PrecacheTexture(uint8_t *texhitlist, TMap<PClassActor*, bool> &actorhitl
 		const auto &da = decodeAheadStats;
 		Printf("  texture precache: %u images decoded ahead on %u threads (%u listed) %.0f ms of decoding, %u taken, "
 			"%u waited for %.0f ms\n", da.decoded, da.threads, da.listed, da.decodeMs, da.taken, da.waited, da.waitMs);
-		const ETC2Cache::Stats st = ETC2Cache::TakeStats();
-		Printf("  ETC2 cache: %u from RAM, %u from disk (%.1f MB) and %u missed %.0f ms, %.1f MB hashed %.0f ms, %u transcoded %.0f ms, "
+		const ASTCCache::Stats st = ASTCCache::TakeStats();
+		Printf("  ASTC cache: %u from RAM, %u from disk (%.1f MB) and %u missed %.0f ms, %.1f MB hashed %.0f ms, %u compressed %.0f ms, "
 			"cache folder walked (%u files) %.0f ms; by source %u taken, %u not, %u recorded\n",
 			st.ramHits, st.diskHits, st.readBytes / 1048576.0, st.misses, st.readMs, st.hashBytes / 1048576.0, st.hashMs,
 			st.transcodes, st.transcodeMs, st.folderFiles, st.folderMs, st.sourceHits, st.sourceMisses, st.sourcePuts);
