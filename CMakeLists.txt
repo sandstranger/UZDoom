@@ -34,6 +34,19 @@ add_compile_definitions("CMAKE_BUILD_TYPE=\"${CMAKE_BUILD_TYPE}\"")
 string(TOUPPER "${CMAKE_BUILD_TYPE}" BUILD_TYPE)
 message(STATUS "CMAKE_C_FLAGS_${BUILD_TYPE}: ${CMAKE_C_FLAGS} ${CMAKE_C_FLAGS_${BUILD_TYPE}}")
 message(STATUS "CMAKE_CXX_FLAGS_${BUILD_TYPE}: ${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${BUILD_TYPE}}")
+message(STATUS "The C linker identification is ${CMAKE_C_COMPILER_LINKER_ID} ${CMAKE_C_COMPILER_LINKER_VERSION}") # needs 3.29
+message(STATUS "The CXX linker identification is ${CMAKE_CXX_COMPILER_LINKER_ID} ${CMAKE_CXX_COMPILER_LINKER_VERSION}")
+
+option(COMPACT_DIAGNOSTICS OFF)
+mark_as_advanced(COMPACT_DIAGNOSTICS)
+if (COMPACT_DIAGNOSTICS)
+	add_compile_options(
+		$<$<CXX_COMPILER_ID:MSVC>:/diagnostics:column>
+		$<$<CXX_COMPILER_ID:GNU>:-fdiagnostics-plain-output>
+		$<$<CXX_COMPILER_ID:Clang>:-Xclang>
+		$<$<CXX_COMPILER_ID:Clang>:-fno-caret-diagnostics>
+	)
+endif()
 
 set(ABSL_BUILD_TESTING OFF) # don't build/run abseil tests
 
@@ -226,7 +239,7 @@ if (NOT ANDROID)
 	endif()
 	install(FILES "${PROJECT_BINARY_DIR}/${PK3_NAME}"
 		DESTINATION ${INSTALL_PK3_PATH}
-		COMPONENT "Game resources")
+		COMPONENT "Game_Resources")
 endfunction()
 endif ()
 
