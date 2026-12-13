@@ -1430,14 +1430,10 @@ void OpenALSoundRenderer::BackgroundProc()
 
 void OpenALSoundRenderer::BackgroundQueueProc()
 {
-	std::unique_lock<std::mutex> threadLocker(QueueThreadLock);
-
 	alcMakeContextCurrent(Context);
 
 	while (!QuitQueueThread)
 	{
-		bool played = false;
-
 		OpenALQueueItem playInfo;
 		for (;;) {
 			// From taking the play until it is reported: FlushPlayQueue waits on PlayLock for a play taken already
@@ -1446,7 +1442,6 @@ void OpenALSoundRenderer::BackgroundQueueProc()
 				break;
 
 			if (playInfo.rolloff.RolloffType >= 0) StartSound3D(playInfo); else StartSound(playInfo);
-			played = true;
 
 			OpenALPlayedItem pl = {
 				playInfo.source,
@@ -1461,8 +1456,27 @@ void OpenALSoundRenderer::BackgroundQueueProc()
 			PlayedQueue.queue(pl);
 		}
 
-		if (!played) QueueWake.wait_for(threadLocker, std::chrono::milliseconds(5));
+		// Sleep until a play is queued (QueuePlay) or the renderer goes. It used to look every 5 ms, 200 times a second
+		// all game long, and only Selaco ever queues a play: everything else starts its sounds at once.
+		std::unique_lock<std::mutex> threadLocker(QueueThreadLock);
+		QueueWake.wait(threadLocker, [this] { return QuitQueueThread.load() || PlayQueue.size() > 0; });
 	}
+}
+
+void OpenALSoundRenderer::WakeQueueThread()
+{
+	// (the thread looks at the queue under QueueThreadLock and sleeps on it: taking it here, the wake-up comes either
+	// before it looks or once it sleeps)
+	{
+		std::lock_guard<std::mutex> lock(QueueThreadLock);
+	}
+	QueueWake.notify_all();
+}
+
+void OpenALSoundRenderer::QueuePlay(OpenALQueueItem &playInfo)
+{
+	PlayQueue.queue(playInfo);
+	WakeQueueThread();
 }
 
 
@@ -1934,7 +1948,7 @@ FISoundChannel *OpenALSoundRenderer::StartSound(SoundHandle sfx, float vol, floa
 	chan->ChanFlags &= ~CHANF_RESERVED;
 
 	// Queue the play OP
-	if (g_SelacoMode) PlayQueue.queue(playInfo);
+	if (g_SelacoMode) QueuePlay(playInfo);
 
 	return chan;
 }
@@ -2063,7 +2077,7 @@ FISoundChannel *OpenALSoundRenderer::StartSound3D(SoundHandle sfx, SoundListener
 	chan->ChanFlags &= ~CHANF_RESERVED;
 
 	// Queue the sound on the bg thread
-	if (g_SelacoMode) PlayQueue.queue(playInfo);
+	if (g_SelacoMode) QueuePlay(playInfo);
 
 	return chan;
 }
@@ -2406,7 +2420,7 @@ void OpenALSoundRenderer::ChannelPitch(FISoundChannel *chan, float pitch)
 }
 
 void OpenALSoundRenderer::FlushPlayQueue() {
-	QueueWake.notify_all();
+	WakeQueueThread();
 	while (!QuitQueueThread && PlayQueue.size()) {
 		std::this_thread::sleep_for(std::chrono::microseconds(10));
 	}

@@ -326,6 +326,11 @@ private:
 	bool StartSound3D(OpenALQueueItem &playInfo);
 	bool StartSound(OpenALQueueItem &playInfo);
 
+	// Puts a play on the queue and wakes the play queue's thread (Selaco)
+	void QueuePlay(OpenALQueueItem &playInfo);
+	// Wakes the play queue's thread: it cannot miss this between finding the queue empty and going to sleep
+	void WakeQueueThread();
+
 	ALCint MaxAuxSends = 0;
 	TArray<OpenALEffectDef> EffectDefs;
 	TArray<ALuint> EffectSlots;
