@@ -243,6 +243,15 @@ private:
 
 	void LoadReverb(const ReverbContainer *env);
 	void LoadReverbProps(ALuint slot, const REVERB_PROPERTIES& props, bool apply = true);
+
+	// EnvSlot holds the environment's reverb only while the reverb is audible and sounds feed it, plus its tail;
+	// the null effect otherwise. OpenAL Soft runs a slot that holds a reverb on every update, fed or not, and every
+	// sound mixes into it: the default environment "Off" (every map without sound zones) is an EAX reverb turned
+	// down to -100 dB, which used to run all game long.
+	void SetEnvSlotEffect(ALuint effect, const REVERB_PROPERTIES& props);	// the environment's reverb, from LoadReverb*
+	void NoteEnvSlotInput();	// a sound that sends to EnvSlot starts
+	void UpdateEnvSlot(std::chrono::steady_clock::time_point now);	// every listener update
+	void BindEnvSlot(ALuint effect);
 	void InterpolateReverb(float tm);
 	void PurgeStoppedSources();
 	static FSoundChan *FindLowestChannel();
@@ -291,6 +300,12 @@ private:
 	ALuint EnvSlot;
 	ALuint EnvFilters[2];
 	EffectMap EnvEffects;
+
+	ALuint EnvSlotWanted = 0;		// the environment's effect
+	ALuint EnvSlotBound = 0;		// what EnvSlot holds (0: the null effect)
+	REVERB_PROPERTIES EnvSlotProps{};
+	std::chrono::steady_clock::time_point EnvSlotLastFed{};		// a sound that sends to EnvSlot played
+	std::chrono::steady_clock::time_point EnvSlotFadeUntil{};	// a silent environment's predecessor fades out
 
 	bool WasInWater;
 

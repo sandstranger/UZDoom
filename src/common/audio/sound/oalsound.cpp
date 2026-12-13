@@ -1894,6 +1894,8 @@ FISoundChannel *OpenALSoundRenderer::StartSound(SoundHandle sfx, float vol, floa
 	playInfo.reuseChan = !usingReserved && reuse_chan != nullptr && reuse_chan->StartTime != 0;
 	playInfo.chanStartTime = !usingReserved && reuse_chan ? reuse_chan->StartTime : 0;
 	playInfo.envSlot = EnvSlot;
+	if (!(chanflags & SNDF_NOREVERB))
+		NoteEnvSlotInput();
 	playInfo.rolloff.RolloffType = -1;
 	playInfo.pitch = pitch;
 	playInfo.effectID = effectID;
@@ -2025,6 +2027,8 @@ FISoundChannel *OpenALSoundRenderer::StartSound3D(SoundHandle sfx, SoundListener
 	playInfo.rolloff = *rolloff;
 	playInfo.inWater = WasInWater;
 	playInfo.envSlot = EnvSlot;
+	if (!(chanflags & SNDF_NOREVERB))
+		NoteEnvSlotInput();
 	playInfo.priority = priority;
 	playInfo.effectID = effectID;
 
@@ -2842,6 +2846,93 @@ void OpenALSoundRenderer::UpdateReverb(SoundListener* listener) {
 		// Interpolate the two environments and apply
 		InterpolateReverb(ReverbTransition);
 	}
+
+	UpdateEnvSlot(now);
+}
+
+
+namespace
+{
+	// A reverb whose output is at -100 dB or less ("Off" is the room gain at -10000 mB)
+	bool IsSilentReverb(const REVERB_PROPERTIES& props)
+	{
+		return props.Room <= -10000 || (props.Reflections <= -10000 && props.Reverb <= -10000);
+	}
+
+	// How long a reverb rings after its last input: the reflections and late delays, 1.5 times the slowest band's
+	// decay time (90 dB down) and a quarter second
+	std::chrono::milliseconds ReverbTail(const REVERB_PROPERTIES& props)
+	{
+		const float slowest = props.DecayTime * std::max({ 1.f, props.DecayHFRatio, props.DecayLFRatio });
+		const float seconds = props.ReflectionsDelay + props.ReverbDelay + 1.5f * slowest + 0.25f;
+		return std::chrono::milliseconds(static_cast<long long>(std::max(seconds, 0.f) * 1000.f));
+	}
+
+	// The longest crossfade OpenAL Soft runs from one reverb to the next (100000 samples: 2.1 s at 48 kHz, 2.3 s at
+	// 44.1 kHz), and a margin
+	constexpr std::chrono::milliseconds ReverbCrossfade{2500};
+}
+
+void OpenALSoundRenderer::BindEnvSlot(ALuint effect)
+{
+	if (EnvSlot == 0 || EnvSlotBound == effect)
+		return;
+	alAuxiliaryEffectSloti(EnvSlot, AL_EFFECTSLOT_EFFECT, effect ? effect : AL_EFFECT_NULL);
+	getALError();
+	EnvSlotBound = effect;
+}
+
+void OpenALSoundRenderer::SetEnvSlotEffect(ALuint effect, const REVERB_PROPERTIES& props)
+{
+	EnvSlotWanted = effect;
+	EnvSlotProps = props;
+	if (EnvSlotBound == 0)
+		return;	// (idle: UpdateEnvSlot binds it when it is audible and fed)
+
+	// The slot runs: the new reverb goes in at once, and OpenAL crossfades the old one out. A silent one is held for
+	// that crossfade, so the old room's tail rings out as before, then the slot takes the null effect.
+	if (IsSilentReverb(props))
+		EnvSlotFadeUntil = std::chrono::steady_clock::now() + ReverbCrossfade;
+	// (bound again even when it is the same effect: LoadReverbProps changed its properties)
+	alAuxiliaryEffectSloti(EnvSlot, AL_EFFECTSLOT_EFFECT, effect ? effect : AL_EFFECT_NULL);
+	getALError();
+	EnvSlotBound = effect;
+}
+
+void OpenALSoundRenderer::NoteEnvSlotInput()
+{
+	if (EnvSlot == 0)
+		return;
+	EnvSlotLastFed = std::chrono::steady_clock::now();
+	if (EnvSlotWanted != 0 && EnvSlotBound != EnvSlotWanted && !IsSilentReverb(EnvSlotProps))
+		BindEnvSlot(EnvSlotWanted);
+}
+
+void OpenALSoundRenderer::UpdateEnvSlot(std::chrono::steady_clock::time_point now)
+{
+	if (EnvSlot == 0)
+		return;
+
+	// Fed: a playing sound that sends to EnvSlot (UI sounds do not; paused ones feed nothing)
+	for (FSoundChan* schan = soundEngine->GetChannels(); schan != nullptr; schan = schan->NextChan)
+	{
+		if (schan->SysChannel != nullptr && !(schan->ChanFlags & CHANF_UI) &&
+			(!SFXPaused || (schan->ChanFlags & CHANF_NOPAUSE)))
+		{
+			EnvSlotLastFed = now;
+			break;
+		}
+	}
+
+	bool active = false;
+	if (EnvSlotWanted != 0)
+	{
+		if (IsSilentReverb(EnvSlotProps))
+			active = EnvSlotBound != 0 && now < EnvSlotFadeUntil;
+		else
+			active = now - EnvSlotLastFed <= ReverbTail(EnvSlotProps);
+	}
+	BindEnvSlot(active ? EnvSlotWanted : 0);
 }
 
 
@@ -3179,8 +3270,7 @@ void OpenALSoundRenderer::LoadReverbProps(ALuint slot, const REVERB_PROPERTIES& 
 	}
 
 	if (apply) {
-		alAuxiliaryEffectSloti(EnvSlot, AL_EFFECTSLOT_EFFECT, slot);
-		getALError();
+		SetEnvSlotEffect(slot, props);
 	}
 }
 
@@ -3229,8 +3319,7 @@ void OpenALSoundRenderer::LoadReverb(const ReverbContainer *env)
 		LoadReverbProps(*envReverb, env->Properties, true);
 	}
 	else {
-		alAuxiliaryEffectSloti(EnvSlot, AL_EFFECTSLOT_EFFECT, *envReverb);
-		getALError();
+		SetEnvSlotEffect(*envReverb, env->Properties);
 	}
 
 	// Since we forced reverb here, clear out any transition info
