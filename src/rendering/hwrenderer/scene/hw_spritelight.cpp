@@ -348,8 +348,11 @@ void HWDrawInfo::GetDynSpriteLight(AActor *thing, HWSprite *particleSprite, floa
 // For multithread processing each worker thread needs its own copy, though.
 static thread_local TArray<FDynamicLight*> addedLightsArray;
 
-void hw_GetDynModelLight(AActor *self, FDynLightData &modellightdata, double ticFrac)
+void hw_GetDynModelLight(AActor *self, FDynLightData &modellightdata, double ticFrac, const HWFrustum *frustum)
 {
+	// lights out of the scene's frustum light nothing visible of the model (hw_culling.h)
+	auto seen = [=](FDynamicLight *light, int group) { return !frustum || frustum->LightVisible(light, group, ticFrac); };
+
 	modellightdata.Clear();
 
 	if (self && self->Sector)
@@ -363,7 +366,7 @@ void hw_GetDynModelLight(AActor *self, FDynLightData &modellightdata, double tic
 
 			for(FDynamicLight * light : sec->dlist)
 			{
-				if (light->ShouldLightActor(self))
+				if (light->ShouldLightActor(self) && seen(light, group))
 				{
 					AddLightToList(modellightdata, group, light, true, ticFrac);
 				}
@@ -400,7 +403,7 @@ void hw_GetDynModelLight(AActor *self, FDynLightData &modellightdata, double tic
 						double distSquared = dx * dx + dy * dy + dz * dz;
 						if (distSquared < radius * radius) // Light and actor touches
 						{
-							if (std::find(addedLights.begin(), addedLights.end(), light) == addedLights.end()) // Check if we already added this light from a different subsector
+							if (seen(light, group) && std::find(addedLights.begin(), addedLights.end(), light) == addedLights.end()) // Check if we already added this light from a different subsector
 							{
 								AddLightToList(modellightdata, group, light, true, ticFrac);
 								addedLights.Push(light);
@@ -416,7 +419,7 @@ void hw_GetDynModelLight(AActor *self, FDynLightData &modellightdata, double tic
 		if (mo) {
 			for (auto* light : self->Level->playerLights) {
 				// (no sector: not placed yet, made or recreated this tic)
-				if (light->Sector && light->ShouldLightActor(self))
+				if (light->Sector && light->ShouldLightActor(self) && seen(light, light->Sector->PortalGroup))
 				{
 					AddLightToList(modellightdata, light->Sector->PortalGroup, light, true, ticFrac);
 				}

@@ -26,6 +26,7 @@
 #include "v_video.h"
 #include "hw_weapon.h"
 #include "hw_drawlist.h"
+#include "hw_culling.h"
 
 enum EDrawMode
 {
@@ -168,6 +169,9 @@ struct HWDrawInfo
 	Clipper *rClipper; // Radar clipper
 	FRenderViewpoint Viewpoint;
 	HWViewpointUniforms VPUniforms;	// per-viewpoint uniform state
+	HWFrustum mFrustum;	// the scene's frustum for culling (hw_culling.h): set up by CreateScene
+	bool mSubsectorCulled = false;	// DoSubsector -> AddLine: the subsector is out of the frustum or occluded
+	int mFrustumMask = HWFrustum::ALL_PLANES;	// the traversal's node: the frustum planes it is not wholly inside of
 	VSMatrix ProjectionMatrix2;
 	TArray<HWPortal *> Portals;
 	TArray<HWDecal *> Decals[2];	// the second slot is for mirrors which get rendered in a separate pass.
@@ -227,8 +231,8 @@ private:
 
 	public:
 	void RenderThings(subsector_t * sub, sector_t * sector);
-	void RenderParticles(subsector_t *sub, sector_t *front);
-	void RenderDefinedParticles(subsector_t* sub, sector_t* front);
+	void RenderParticles(subsector_t *sub, sector_t *front, bool cullEach = false);
+	void RenderDefinedParticles(subsector_t* sub, sector_t* front, bool cullEach = false);
 	void DoSubsector(subsector_t * sub);
 	int SetupLightsForOtherPlane(subsector_t * sub, FDynLightData &lightdata, const secplane_t *plane);
 	int CreateOtherPlaneVertices(subsector_t *sub, const secplane_t *plane);

@@ -429,8 +429,9 @@ public:
 	void CreateVertices(HWDrawInfo *di);
 	void PutSprite(HWDrawInfo *di, bool translucent, double ticFrac = 1.0);
 	void Process(HWDrawInfo *di, AActor* thing,sector_t * sector, area_t in_area, int thruportal = false, bool isSpriteShadow = false);
-	void ProcessParticle(HWDrawInfo* di, particle_t* particle, sector_t* sector, class DVisualThinker* spr);//, int shade, int fakeside)
-	void ProcessDefinedParticle(HWDrawInfo *di, particledata_t *particle, sector_t *sector);
+	// cullEach: the particle's subsector is out of the frustum or occluded, test it by itself (hw_culling.h)
+	void ProcessParticle(HWDrawInfo* di, particle_t* particle, sector_t* sector, class DVisualThinker* spr, bool cullEach = false);//, int shade, int fakeside)
+	void ProcessDefinedParticle(HWDrawInfo *di, particledata_t *particle, sector_t *sector, bool cullEach = false);
 	void AdjustVisualThinker(HWDrawInfo *di, DVisualThinker *spr, sector_t *sector);
 
 	void DrawSprite(HWDrawInfo *di, FRenderState &state, bool translucent);
@@ -474,7 +475,8 @@ inline float Dist2(float x1,float y1,float x2,float y2)
 }
 
 bool hw_SetPlaneTextureRotation(const HWSectorPlane * secplane, FGameTexture * gltexture, VSMatrix &mat);
-void hw_GetDynModelLight(AActor *self, FDynLightData &modellightdata, double ticFrac = 1.0);
+// frustum: leave out the lights it does not see (hw_culling.h)
+void hw_GetDynModelLight(AActor *self, FDynLightData &modellightdata, double ticFrac = 1.0, const struct HWFrustum *frustum = nullptr);
 LightProbe* FindLightProbe(FLevelLocals* level, float x, float y, float z, float floorz = -FLT_MAX);
 bool TryGetLightProbeColor(FLevelLocals* level, AActor* actor, FVector3& out);
 bool TryGetLightProbeColor(FLevelLocals* level, float x, float y, float z, FVector3& out, float floorz = -FLT_MAX);

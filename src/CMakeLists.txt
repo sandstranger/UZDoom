@@ -771,6 +771,7 @@ set( FASTMATH_SOURCES
 	rendering/hwrenderer/scene/hw_drawinfo.cpp
 	rendering/hwrenderer/scene/hw_drawlist.cpp
 	rendering/hwrenderer/scene/hw_clipper.cpp
+	rendering/hwrenderer/scene/hw_culling.cpp
 	rendering/hwrenderer/scene/hw_flats.cpp
 	rendering/hwrenderer/scene/hw_portal.cpp
 	rendering/hwrenderer/scene/hw_renderhacks.cpp

@@ -206,13 +206,13 @@ void HWDrawInfo::WorkerThread()
 		case RenderJob::ParticleJob:
 			SetupSprite.Clock();
 			front = hw_FakeFlat(job->sub->sector, in_area, false);
-			RenderParticles(job->sub, front);
+			RenderParticles(job->sub, front, job->isculled);
 			SetupSprite.Unclock();
 			break;
 
 		case RenderJob::ParticlePoolJob:
 			front = hw_FakeFlat(job->sub->sector, in_area, false);
-			RenderDefinedParticles(job->sub, front);
+			RenderDefinedParticles(job->sub, front, job->isculled);
 			break;
 
 		case RenderJob::PortalJob:
@@ -444,12 +444,24 @@ void HWDrawInfo::AddLine (seg_t *seg, bool portalclip)
 
 	seg->linedef->flags |= ML_MAPPED;
 
+	// the subsector is out of the frustum or occluded (hw_culling.h): its walls are in its box, so none of them
+	// is visible; the line stays unprocessed for a seg of a visible subsector on the same side
+	if (mSubsectorCulled) return;
+
 	if (ispoly || seg->linedef->validcount!=validcount)
 	{
 		if (!ispoly) seg->linedef->validcount=validcount;
 
 		if (gl_render_walls)
 		{
+			if (!ispoly && !isculled && mFrustum.valid)
+			{
+				// out of the frustum or wholly behind what was drawn opaque: the whole line is done (validcount)
+				if (!HW_LineVisible(mFrustum, seg, currentsector, backsector)) return;
+				// what the wall draws opaque hides what is behind it from the lines, subsectors and sprites to come
+				if (hwOcclusion.Active()) hwOcclusion.AddWall(seg, currentsector, backsector);
+			}
+
 			if (multithread)
 			{
 				jobQueue.AddJob(RenderJob::WallJob, seg->Subsector, seg, isculled);
@@ -751,7 +763,7 @@ void HWDrawInfo::RenderThings(subsector_t * sub, sector_t * sector)
 	}
 }
 
-void HWDrawInfo::RenderParticles(subsector_t *sub, sector_t *front)
+void HWDrawInfo::RenderParticles(subsector_t *sub, sector_t *front, bool cullEach)
 {
 	SetupSprite.Clock();
 	for (uint32_t i = 0; i < sub->sprites.Size(); i++)
@@ -774,7 +786,7 @@ void HWDrawInfo::RenderParticles(subsector_t *sub, sector_t *front)
 		}
 
 		HWSprite sprite;
-		sprite.ProcessParticle(this, &sp->PT, front, sp);
+		sprite.ProcessParticle(this, &sp->PT, front, sp, cullEach);
 	}
 	for (int i = Level->ParticlesInSubsec[sub->Index()]; i != NO_PARTICLE; i = Level->Particles[i].snext)
 	{
@@ -793,13 +805,13 @@ void HWDrawInfo::RenderParticles(subsector_t *sub, sector_t *front)
 		}
 
 		HWSprite sprite;
-		sprite.ProcessParticle(this, &Level->Particles[i], front, nullptr);
+		sprite.ProcessParticle(this, &Level->Particles[i], front, nullptr, cullEach);
 	}
 	
 	SetupSprite.Unclock();
 }
 
-void HWDrawInfo::RenderDefinedParticles(subsector_t* sub, sector_t* front)
+void HWDrawInfo::RenderDefinedParticles(subsector_t* sub, sector_t* front, bool cullEach)
 {
 	SetupSprite.Clock();
 
@@ -814,7 +826,7 @@ void HWDrawInfo::RenderDefinedParticles(subsector_t* sub, sector_t* front)
 		}
 
 		HWSprite sprite;
-		sprite.ProcessDefinedParticle(this, &particle, front);
+		sprite.ProcessDefinedParticle(this, &particle, front, cullEach);
 	}
 
 	SetupSprite.Unclock();
@@ -949,17 +961,23 @@ void HWDrawInfo::DoSubsector(subsector_t * sub)
 		CheckUpdate(screen->mVertexData, sector);
 	}
 
+	// Out of the 3D frustum or behind what was drawn opaque in front of it (hw_culling.h): its walls and flats are
+	// not drawn, its particles are tested one by one. The things of its sector still are (each sprite tested by
+	// itself): they may stand in another of the sector's subsectors or reach out of this one. Not with polyobjects
+	// in it: they move between subsectors, and two-sided ones take the heights of their own sector.
+	const bool culled = mFrustum.valid && sub->polys == nullptr && !HW_SubsectorVisible(mFrustum, sub, 0.f, mFrustumMask);
+
 	// [RH] Add particles
 	if (gl_render_things && (sub->sprites.Size() > 0 || Level->ParticlesInSubsec[sub->Index()] != NO_PARTICLE))
 	{
 		if (multithread)
 		{
-			jobQueue.AddJob(RenderJob::ParticleJob, sub, nullptr);
+			jobQueue.AddJob(RenderJob::ParticleJob, sub, nullptr, culled);
 		}
 		else
 		{
 			SetupSprite.Clock();
-			RenderParticles(sub, fakesector);
+			RenderParticles(sub, fakesector, culled);
 			SetupSprite.Unclock();
 		}
 	}
@@ -969,17 +987,19 @@ void HWDrawInfo::DoSubsector(subsector_t * sub)
 	{
 		if (multithread)
 		{
-			jobQueue.AddJob(RenderJob::ParticlePoolJob, sub);
+			jobQueue.AddJob(RenderJob::ParticlePoolJob, sub, nullptr, culled);
 		}
 		else
 		{
 			SetupSprite.Clock();
-			RenderDefinedParticles(sub, fakesector);
+			RenderDefinedParticles(sub, fakesector, culled);
 			SetupSprite.Unclock();
 		}
 	}
 
+	mSubsectorCulled = culled;
 	AddLines(sub, fakesector);
+	mSubsectorCulled = false;
 
 	// BSP is traversed by subsector.
 	// A sector might have been split into several
@@ -1020,7 +1040,8 @@ void HWDrawInfo::DoSubsector(subsector_t * sub)
 		}
 	}
 
-	if (gl_render_flats)
+	// the flat of a section is processed with the first of its subsectors that is visible
+	if (gl_render_flats && !culled)
 	{
 		// Subsectors with only 2 lines cannot have any area
 		if (sub->numlines>2 || (sub->hacked&1))
@@ -1131,8 +1152,20 @@ void HWDrawInfo::RenderBSPNode (void *node)
 		// Decide which side the view point is on.
 		int side = R_PointOnSide(viewx, viewy, bsp);
 
+		// A child out of the 3D frustum or behind what was drawn opaque is skipped (hw_culling.h), unless subsectors
+		// below it were seen through the portal being rendered: those must unclip the clipper. The frustum planes a
+		// child is wholly inside of are not tested below it.
+		const bool cullChildren = mFrustum.valid && !(no_renderflags[bsp->Index()] & SSRF_SEEN);
+		const int mask = mFrustumMask;
+
 		// Recursively divide front space (toward the viewer).
-		RenderBSPNode (bsp->children[side]);
+		int frontMask = mask;
+		if (!cullChildren || HW_NodeChildVisible(mFrustum, bsp->children[side], bsp->bbox[side], frontMask))
+		{
+			mFrustumMask = frontMask;
+			RenderBSPNode (bsp->children[side]);
+			mFrustumMask = mask;
+		}
 
 		// Possibly divide back space (away from the viewer).
 		side ^= 1;
@@ -1151,6 +1184,9 @@ void HWDrawInfo::RenderBSPNode (void *node)
 					return;
 			}
 		}
+		int backMask = mask;
+		if (cullChildren && !HW_NodeChildVisible(mFrustum, bsp->children[side], bsp->bbox[side], backMask)) return;
+		mFrustumMask = backMask;	// the caller keeps its own
 
 		node = bsp->children[side];
 	}
@@ -1193,6 +1229,7 @@ void HWDrawInfo::RenderBSP(void *node, bool drawpsprites)
 	}
 
 	validcount++;	// used for processing sidedefs only once by the renderer.
+	mFrustumMask = HWFrustum::ALL_PLANES;
 
 	multithread = gl_multithread;
 	if (multithread)

@@ -652,7 +652,7 @@ inline void HWSprite::PutSprite(HWDrawInfo *di, bool translucent, double ticFrac
 		&& gl_light_sprites && di->Level->HasDynamicLights && !di->isFullbrightScene() && !fullbright
 		&& actor && !(actor->renderflags2 & RF2_NODYNAMICLIGHTING))
 	{
-		hw_GetDynModelLight(actor, lightdata, ticFrac);
+		hw_GetDynModelLight(actor, lightdata, ticFrac, &di->mFrustum);
 		dynlightindex = screen->mLights->UploadLights(lightdata);
 	}
 	else
@@ -1456,6 +1456,9 @@ void HWSprite::Process(HWDrawInfo *di, AActor* thing, sector_t * sector, area_t 
 		z2 = z2 * spbias + vpz * vpbias;
 	}
 
+	// out of the 3D frustum or behind what was drawn opaque (hw_culling.h); models have no quad to go by
+	if (!modelframe && !HW_SpriteVisible(di->mFrustum, x1, y1, z1, x2, y2, z2, x, y, z, offx, offy)) return;
+
 	// light calculation
 
 	bool enhancedvision = false;
@@ -1700,7 +1703,7 @@ void HWSprite::Process(HWDrawInfo *di, AActor* thing, sector_t * sector, area_t 
 //
 //==========================================================================
 
-void HWSprite::ProcessParticle(HWDrawInfo *di, particle_t *particle, sector_t *sector, DVisualThinker *spr)//, int shade, int fakeside)
+void HWSprite::ProcessParticle(HWDrawInfo *di, particle_t *particle, sector_t *sector, DVisualThinker *spr, bool cullEach)//, int shade, int fakeside)
 {
 	if (!particle || particle->alpha <= 0)
 		return;
@@ -1886,6 +1889,8 @@ void HWSprite::ProcessParticle(HWDrawInfo *di, particle_t *particle, sector_t *s
 		else hw_styleflags = STYLEHW_NoAlphaTest;
 	}
 
+	if (cullEach && !HW_SpriteVisible(di->mFrustum, x1, y1, z1, x2, y2, z2, x, y, z, offx, offy)) return;
+
 	if (sector->e->XFloor.lightlist.Size() != 0 && !di->isFullbrightScene() && !fullbright)
 		lightlist = &sector->e->XFloor.lightlist;
 	else
@@ -1895,7 +1900,7 @@ void HWSprite::ProcessParticle(HWDrawInfo *di, particle_t *particle, sector_t *s
 	rendered_sprites++;
 }
 
-void HWSprite::ProcessDefinedParticle(HWDrawInfo* di, particledata_t* particle, sector_t* sector)
+void HWSprite::ProcessDefinedParticle(HWDrawInfo* di, particledata_t* particle, sector_t* sector, bool cullEach)
 {
 	if (!particle || particle->alpha <= 0)
 		return;
@@ -2139,6 +2144,8 @@ void HWSprite::ProcessDefinedParticle(HWDrawInfo* di, particledata_t* particle, 
 	// [BB] Translucent particles have to be rendered without the alpha test.
 	if (particle_style != 2 && trans >= 1.0f - FLT_EPSILON) hw_styleflags = STYLEHW_Solid;
 	else hw_styleflags = STYLEHW_NoAlphaTest;
+
+	if (cullEach && !HW_SpriteVisible(di->mFrustum, x1, y1, z1, x2, y2, z2, x, y, z, offx, offy)) return;
 
 	if (sector->e->XFloor.lightlist.Size() != 0 && !di->isFullbrightScene() && !fullbright)
 		lightlist = &sector->e->XFloor.lightlist;

@@ -444,7 +444,8 @@ void HWWall::SetupLights(HWDrawInfo*di, FDynLightData &lightdata)
 		// Polobject segs cannot be checked per sidedef so use the subsector instead.
 		for(FDynamicLight * lightsource : sub->section->dlist)
 		{
-			if (lightsource->IsActive() && !lightsource->DontLightMap())
+			// lights out of the frustum light nothing visible (hw_culling.h)
+			if (lightsource->IsActive() && !lightsource->DontLightMap() && di->mFrustum.LightVisible(lightsource, seg->frontsector->PortalGroup, di->Viewpoint.TicFrac))
 			{
 				iter_dlight++;
 
@@ -499,7 +500,8 @@ void HWWall::SetupLights(HWDrawInfo*di, FDynLightData &lightdata)
 	{
 		for(FDynamicLight * lightsource : seg->sidedef->dlist)
 		{
-			if (lightsource->IsActive() && !lightsource->DontLightMap())
+			// lights out of the frustum light nothing visible (hw_culling.h)
+			if (lightsource->IsActive() && !lightsource->DontLightMap() && di->mFrustum.LightVisible(lightsource, seg->frontsector->PortalGroup, di->Viewpoint.TicFrac))
 			{
 				iter_dlight++;
 
@@ -561,6 +563,7 @@ void HWWall::SetupLights(HWDrawInfo*di, FDynLightData &lightdata)
 			if (!light->IsActive() || !light->Sector || light->DontLightMap() || !light->target || light->target->master != mo) {
 				continue;
 			}
+			if (!di->mFrustum.LightVisible(light, seg->frontsector->PortalGroup, di->Viewpoint.TicFrac)) continue;
 
 			iter_dlight++;
 

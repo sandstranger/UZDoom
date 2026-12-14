@@ -139,6 +139,8 @@ void HWDrawInfo::StartScene(FRenderViewpoint &parentvp, HWViewpointUniforms *uni
 
 	Viewpoint = parentvp;
 	lightmode = getRealLightmode(Level, true);
+	mFrustum.valid = mFrustum.cullFrustum = mFrustum.cullLights = false;
+	mSubsectorCulled = false;
 
 	if (uniforms)
 	{
@@ -506,7 +508,10 @@ void HWDrawInfo::CreateScene(bool drawpsprites)
 	screen->mLights->Map();
 	screen->mBones->Map();
 
+	// frustum, occlusion and light culling of this scene (hw_culling.h)
+	HW_BeginCulling(mFrustum, Level, VPUniforms, Viewpoint.bDoOrtho, Viewpoint.bDoOob, drawpsprites);
 	RenderBSP(Level->HeadNode(), drawpsprites);
+	HW_EndCulling();	// the depth buffer is the next scene's; the frustum stays for the lights set up when drawing
 
 	// And now the crappy hacks that have to be done to avoid rendering anomalies.
 	// These cannot be multithreaded when the time comes because all these depend

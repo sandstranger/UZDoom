@@ -152,7 +152,8 @@ void HWFlat::SetupLights(HWDrawInfo *di, FDynLightData &lightdata, int portalgro
 
 	for(FDynamicLight * light : section->dlist)
 	{
-		if (!light->IsActive() || light->DontLightMap())
+		// lights out of the frustum light nothing visible (hw_culling.h)
+		if (!light->IsActive() || light->DontLightMap() || !di->mFrustum.LightVisible(light, portalgroup, di->Viewpoint.TicFrac))
 		{
 			continue;
 		}
@@ -179,6 +180,7 @@ void HWFlat::SetupLights(HWDrawInfo *di, FDynLightData &lightdata, int portalgro
 			if (!l->IsActive() || !l->Sector || l->DontLightMap() || !l->target || l->target->master != mo) {
 				continue;
 			}
+			if (!di->mFrustum.LightVisible(l, portalgroup, di->Viewpoint.TicFrac)) continue;
 
 			iter_dlightf++;
 
