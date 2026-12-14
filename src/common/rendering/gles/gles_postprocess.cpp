@@ -37,6 +37,8 @@
 #include "hw_vrmodes.h"
 #include "v_draw.h"
 #include "gles_renderstate.h"
+#include "menustate.h"
+#include "d_event.h"
 
 #include "i_time.h"
 #include "g_levellocals.h"
@@ -48,6 +50,10 @@ extern bool vid_hdr_active;
 // HardwareShader PostProcess). Off: the scene goes to the screen as it is.
 CVAR(Bool, gles_postprocess, true, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
 
+// A frame that needs nothing of the scene texture (no MSAA, no effect, no menu, no scaling, a wipe neither starting
+// nor near) draws straight into the window: no image stored and drawn into the window again (FGLRenderer::BeginFrame)
+CVAR(Bool, gles_windowframes, true, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
+
 namespace OpenGLESRenderer
 {
 
@@ -56,6 +62,150 @@ int gl_dither_bpc = -1;
 bool UsePostProcess()
 {
 	return gles.glesMode == GLES_MODE_GLES3 && gles_postprocess;
+}
+
+//-----------------------------------------------------------------------------
+//
+// Window frames
+//
+// The present (DrawPresentTexture) maps the image through vid_gamma, vid_contrast, vid_saturation and the black and
+// white points: with the defaults (gamma 2.2, the rest neutral) it gives the image back as it is. A frame without
+// anything that reads the scene texture is then drawn straight into the window, and the scene texture's own pass and
+// the present (a read and a write of the whole screen) are gone. Settings off their defaults are applied by one draw
+// at the end of the window's pass reading each pixel where it is (EXT_shader_framebuffer_fetch); without the
+// extension such frames keep the scene texture.
+//
+//-----------------------------------------------------------------------------
+
+static bool PresentNeutral()
+{
+	return fabsf(clamp<float>(vid_gamma, 0.1f, 4.f) - 2.2f) < 1e-4f && fabsf(clamp<float>(vid_contrast, 0.1f, 3.f) - 1.f) < 1e-4f
+		&& fabsf(clamp<float>(vid_saturation, -15.0f, 15.f) - 1.f) < 1e-4f && clamp<float>(vid_i_blackpoint, 0.f, 1.f) < 1e-4f
+		&& fabsf(clamp<float>(vid_i_whitepoint, 0.f, 5.f) - 1.f) < 1e-4f;
+}
+
+static bool FetchColorMapAvailable()
+{
+	return gles.framebufferFetch == 1 || (gles.framebufferFetch == 2 && gles.glesMode == GLES_MODE_GLES3);
+}
+
+bool FGLRenderer::WindowFrameWanted()
+{
+	bool window = gles_windowframes && mBuffers == mScreenBuffers && mScreenBuffers->GetSceneSamples() <= 1;
+	if (mForceFrameTarget)
+	{
+		// the frame a wipe starts in: WipeEndScreen reads the scene texture
+		mForceFrameTarget = false;
+		window = false;
+	}
+	// the menus (their blur reads the scene texture) and the effects
+	window = window && menuactive == MENU_Off && !(UsePostProcess() && hw_postprocess.EffectsActive());
+	if (window)
+	{
+		// the image is the window's, pixel for pixel: no scaling, no letterbox
+		const int clientWidth = framebuffer->GetClientWidth();
+		const int clientHeight = framebuffer->GetClientHeight();
+		const IntRect &box = screen->mOutputLetterbox;
+		const IntRect &viewport = screen->mScreenViewport;
+		window = box.left == 0 && box.top == 0 && box.width == clientWidth && box.height == clientHeight
+			&& viewport.width == clientWidth && viewport.height == clientHeight
+			&& mScreenBuffers->GetWidth() == clientWidth && mScreenBuffers->GetHeight() == clientHeight;
+	}
+	window = window && (PresentNeutral() || FetchColorMapAvailable());
+	// The wipe's start screen is the scene texture's last image: a frame through it every half second at 60 fps, and
+	// when the game is about to change its state (a wipe follows that)
+	if (window && (gameaction != ga_nothing || ++mFramesSinceTarget >= 30))
+		window = false;
+	if (!window) mFramesSinceTarget = 0;
+	return window;
+}
+
+bool FGLRenderer::ColorMapWindowInPlace()
+{
+	if (PresentNeutral() || !FetchColorMapAvailable() || mFetchPresentFailed)
+		return false;
+	if (mFetchPresentProgram == 0)
+	{
+		const bool es3 = gles.glesMode == GLES_MODE_GLES3;
+		const char *vertexSource = es3
+			? "#version 300 es\nin vec4 PositionInProjection;\nvoid main() { gl_Position = PositionInProjection; }\n"
+			: "attribute vec4 PositionInProjection;\nvoid main() { gl_Position = PositionInProjection; }\n";
+		// the present's mapping (shaders_gles/pp/present.fp), the pixel read where it is drawn
+		static const char *const mapping =
+			"precision mediump float;\n"
+			"uniform float InvGamma;\nuniform float Contrast;\nuniform float Saturation;\nuniform float BlackPoint;\nuniform float WhitePoint;\n"
+			"vec4 ApplyGamma(vec4 c)\n{\n"
+			"	vec3 valgray = vec3(dot(c.rgb, vec3(0.3, 0.56, 0.14)));\n"
+			"	valgray = mix(valgray, c.rgb, Saturation);\n"
+			"	valgray = pow(valgray, vec3(2.2));\n"
+			"	vec3 val = valgray * Contrast - (Contrast - 1.0) * 0.5;\n"
+			"	val = val * (WhitePoint - BlackPoint) + BlackPoint;\n"
+			"	val = pow(max(val, vec3(0.0)), vec3(InvGamma));\n"
+			"	return vec4(val, 1.0);\n}\n";
+		FString fragmentSource;
+		if (!es3)
+			fragmentSource << "#extension GL_EXT_shader_framebuffer_fetch : require\n" << mapping
+				<< "void main() { gl_FragColor = ApplyGamma(gl_LastFragData[0]); }\n";
+		else if (gles.framebufferFetch == 1)
+			fragmentSource << "#version 300 es\n#extension GL_EXT_shader_framebuffer_fetch : require\n" << mapping
+				<< "layout(location = 0) inout vec4 FragColor;\nvoid main() { FragColor = ApplyGamma(FragColor); }\n";
+		else
+			fragmentSource << "#version 300 es\n#extension GL_EXT_shader_framebuffer_fetch_non_coherent : require\n" << mapping
+				<< "layout(location = 0, noncoherent) inout vec4 FragColor;\nvoid main() { FragColor = ApplyGamma(FragColor); }\n";
+		const char *sources[2] = { vertexSource, fragmentSource.GetChars() };
+		const GLenum types[2] = { GL_VERTEX_SHADER, GL_FRAGMENT_SHADER };
+		GLuint program = glCreateProgram();
+		bool ok = program != 0;
+		for (int i = 0; i < 2 && ok; i++)
+		{
+			GLuint shader = glCreateShader(types[i]);
+			glShaderSource(shader, 1, &sources[i], nullptr);
+			glCompileShader(shader);
+			GLint status = 0;
+			glGetShaderiv(shader, GL_COMPILE_STATUS, &status);
+			if (status) glAttachShader(program, shader);
+			else ok = false;
+			glDeleteShader(shader);
+		}
+		if (ok)
+		{
+			glBindAttribLocation(program, VATTR_VERTEX, "PositionInProjection");
+			glLinkProgram(program);
+			GLint status = 0;
+			glGetProgramiv(program, GL_LINK_STATUS, &status);
+			ok = status != 0;
+		}
+		if (!ok)
+		{
+			// the frames that would need it keep the scene texture from now on
+			Printf("GLES: the window frames' colour mapping did not build\n");
+			if (program != 0) glDeleteProgram(program);
+			mFetchPresentFailed = true;
+			return false;
+		}
+		mFetchPresentProgram = program;
+		static const char *const names[5] = { "InvGamma", "Contrast", "Saturation", "BlackPoint", "WhitePoint" };
+		for (int i = 0; i < 5; i++)
+			mFetchPresentUniforms[i] = glGetUniformLocation(program, names[i]);
+	}
+
+	FGLPostProcessState savedState;
+	mBuffers->BindCurrentFB();	// the window
+	glViewport(0, 0, framebuffer->GetClientWidth(), framebuffer->GetClientHeight());
+	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+	glUseProgram(mFetchPresentProgram);
+	glUniform1f(mFetchPresentUniforms[0], 1.0f / clamp<float>(vid_gamma, 0.1f, 4.f));
+	glUniform1f(mFetchPresentUniforms[1], clamp<float>(vid_contrast, 0.1f, 3.f));
+	glUniform1f(mFetchPresentUniforms[2], clamp<float>(vid_saturation, -15.0f, 15.f));
+	glUniform1f(mFetchPresentUniforms[3], clamp<float>(vid_i_blackpoint, 0.f, 1.f));
+	glUniform1f(mFetchPresentUniforms[4], clamp<float>(vid_i_whitepoint, 0.f, 5.f));
+	if (gles.framebufferFetch == 2)
+	{
+		typedef void (APIENTRY *FETCHBARRIER)(void);
+		((FETCHBARRIER)gles.pFramebufferFetchBarrier)();	// what the frame drew, visible to the read
+	}
+	RenderScreenQuad();
+	return true;
 }
 
 void FGLRenderer::RenderScreenQuad()
@@ -131,6 +281,16 @@ void FGLRenderer::Flush()
 
 void FGLRenderer::CopyToBackbuffer(const IntRect *bounds, bool applyGamma)
 {
+	if (!bounds && mBuffers->WindowFrame())
+	{
+		// a window frame: the 2D into the window, the mapping in place, nothing to copy
+		screen->Draw2D();
+		twod->Clear();
+		if (applyGamma && !framebuffer->IsHWGammaActive()) ColorMapWindowInPlace();
+		// a frame drawn before the next BeginFrame (a wipe's, the startup screen's) clears the window again
+		mBuffers->SetWindowFrame(true);
+		return;
+	}
 #ifdef NO_RENDER_BUFFER
 	mBuffers->BindOutputFB();
 #endif

@@ -206,6 +206,14 @@ public:
 
 	void BindOutputFB();
 
+	// A window frame (FGLRenderer::BeginFrame: nothing of the frame needs the pipeline): the scene frame buffer's
+	// binds go to the window instead, whose clear waits for the first of them. The pipeline keeps its last image
+	// where it was (the wipe's start screen reads it: BindImageFB).
+	void SetWindowFrame(bool on) { mWindowFrame = on; mWindowClearPending = on; }
+	bool WindowFrame() const { return mWindowFrame; }
+	// the frame buffer of the current pipeline image, whatever the frame draws into
+	void BindImageFB();
+
 	void BlitToEyeTexture(int eye, bool allowInvalidate=true);
 	void BlitFromEyeTexture(int eye);
 	void BindEyeTexture(int eye, int texunit);
@@ -285,6 +293,10 @@ private:
 	// GLES without MSAA: the scene frame buffer draws into pipeline texture 0 itself and is used
 	// for everything drawn into that texture afterwards (BindCurrentFB).
 	bool mSceneSharesPipeline = false;
+
+	void BindWindow();
+	bool mWindowFrame = false;
+	bool mWindowClearPending = false;
 
 	// GLES: how the scene is multisampled
 	enum EMSAAMode { MSAA_None, MSAA_RenderToTexture, MSAA_Renderbuffers };

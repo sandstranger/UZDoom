@@ -154,6 +154,8 @@ namespace OpenGLESRenderer
 		bool integerAttribs;	// glVertexAttribIPointer (GLES 3.0 / desktop GL 3.0)
 		bool attribBinding;		// GLES 3.2 mode: vertex attrib binding (glVertexAttribFormat/glBindVertexBuffer/glVertexBindingDivisor)
 		bool invalidateFramebuffer;	// glInvalidateFramebuffer (GLES 3.0)
+		int framebufferFetch;	// EXT_shader_framebuffer_fetch: 0 none, 1 coherent, 2 the non-coherent one (GLES 3.2 mode)
+		void *pFramebufferFetchBarrier;	// glFramebufferFetchBarrierEXT (the non-coherent one)
 		void *pDiscardFramebuffer;	// glDiscardFramebufferEXT (GLES 2.0 + EXT_discard_framebuffer)
 		bool programBinaryOES;	// GLES 2.0 path + GL_OES_get_program_binary: glProgramBinary/glGetProgramBinary are the OES ones
 		bool programBinaryHint;	// glProgramParameteri(GL_PROGRAM_BINARY_RETRIEVABLE_HINT) exists (GLES 3.0 / desktop GL), not with OES

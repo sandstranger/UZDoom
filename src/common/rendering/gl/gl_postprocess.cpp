@@ -40,14 +40,231 @@
 
 #include "i_time.h"
 #include "g_levellocals.h"
+#include "menustate.h"
+#include "d_event.h"
+#include "palutil.h"
 
 extern bool vid_hdr_active;
 
 CVAR(Int, gl_dither_bpc, 0, CVAR_ARCHIVE | CVAR_GLOBALCONFIG | CVAR_NOINITCALL)
 
+// A frame that needs nothing of the pipeline (no MSAA, no effect, no SSAO, no menu, no scaling, a wipe neither
+// starting nor near) draws straight into the window: no image stored and drawn into the window again
+CVAR(Bool, gl_windowframes, true, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
+
 namespace OpenGLRenderer
 {
 
+
+//-----------------------------------------------------------------------------
+//
+// Window frames (GLES)
+//
+// The present (DrawPresentTexture) maps the image through vid_gamma, vid_contrast, vid_saturation, the black and
+// white points and the dither: with the defaults (gamma 2.2, the rest neutral, no dither) it gives the image back as
+// it is. A frame without anything that reads the pipeline is then drawn straight into the window, and the pipeline's
+// own pass and the present (a read and a write of the whole screen) are gone. The special colormap (the post
+// process's colormap pass) and settings off their defaults are applied by draws at the end of the window's pass
+// reading each pixel where it is (EXT_shader_framebuffer_fetch); without the extension every frame keeps the
+// pipeline.
+//
+//-----------------------------------------------------------------------------
+
+static float PresentColorScale()
+{
+	return (gl_dither_bpc == -1) ? 255.0f : (float)((1 << gl_dither_bpc) - 1);
+}
+
+static bool PresentNeutral()
+{
+	return fabsf(clamp<float>(vid_gamma, 0.1f, 4.f) - 2.2f) < 1e-4f && fabsf(clamp<float>(vid_contrast, 0.1f, 3.f) - 1.f) < 1e-4f
+		&& fabsf(clamp<float>(vid_saturation, -15.0f, 15.f) - 1.f) < 1e-4f && clamp<float>(vid_i_blackpoint, 0.f, 1.f) < 1e-4f
+		&& fabsf(clamp<float>(vid_i_whitepoint, 0.f, 5.f) - 1.f) < 1e-4f && PresentColorScale() == 0.0f;
+}
+
+bool FGLRenderer::WindowFrameWanted()
+{
+	bool window = gl_windowframes && gl.esversion > 0 && gl.framebufferFetch != 0 && mBuffers == mScreenBuffers
+		&& mScreenBuffers->GetSceneSamples() <= 1 && VRMode::GetVRMode(true)->mEyeCount == 1 && !vid_hdr_active;
+	if (mForceFrameTarget)
+	{
+		// the frame a wipe starts in: WipeEndScreen reads the pipeline
+		mForceFrameTarget = false;
+		window = false;
+	}
+	// the menus (their blur reads the pipeline), the effects and the SSAO
+	window = window && menuactive == MENU_Off && !hw_postprocess.EffectsActive();
+	if (window)
+	{
+		// the image is the window's, pixel for pixel: no scaling, no letterbox
+		const int clientWidth = framebuffer->GetClientWidth();
+		const int clientHeight = framebuffer->GetClientHeight();
+		const IntRect &box = screen->mOutputLetterbox;
+		const IntRect &viewport = screen->mScreenViewport;
+		window = box.left == 0 && box.top == 0 && box.width == clientWidth && box.height == clientHeight
+			&& viewport.width == clientWidth && viewport.height == clientHeight
+			&& mScreenBuffers->GetWidth() == clientWidth && mScreenBuffers->GetHeight() == clientHeight;
+	}
+	// The wipe's start screen is the pipeline's last image: a frame through it every half second at 60 fps, and when
+	// the game is about to change its state (a wipe follows that)
+	if (window && (gameaction != ga_nothing || ++mFramesSinceTarget >= 30))
+		window = false;
+	if (!window) mFramesSinceTarget = 0;
+	return window;
+}
+
+// one of the window frames' programs: 0 the present's colour mapping (shaders/pp/present.fp), 1 the colormap
+// (shaders/pp/colormap.fp), each reading the pixel where it draws it
+static bool BuildFetchProgram(int which, unsigned int &program, int uniforms[8])
+{
+	static const char *const vertexSource =
+		"#version 300 es\nin vec4 PositionInProjection;\nvoid main() { gl_Position = PositionInProjection; }\n";
+	static const char *const bodies[2] = {
+		"uniform float InvGamma;\nuniform float Contrast;\nuniform float Saturation;\nuniform float BlackPoint;\n"
+		"uniform float WhitePoint;\nuniform float ColorScale;\nuniform int GrayFormula;\nuniform sampler2D DitherTexture;\n"
+		"vec4 ApplyGamma(vec4 c)\n{\n"
+		"	c.rgb = clamp(c.rgb, vec3(0.0), vec3(2.0));\n"
+		"	vec3 val = pow(c.rgb, vec3(2.2));\n"
+		"	vec3 weights = (GrayFormula == 2) ? vec3(0.2126, 0.7152, 0.0722) : (GrayFormula == 1) ? vec3(0.3, 0.56, 0.14) : vec3(1.0 / 3.0);\n"
+		"	float lum = dot(val, weights);\n"
+		"	val = mix(vec3(lum), val, Saturation);\n"
+		"	val = val * Contrast - (Contrast - 1.0) * 0.5;\n"
+		"	val = val * (WhitePoint - BlackPoint) + BlackPoint;\n"
+		"	val = pow(max(val, vec3(0.0)), vec3(InvGamma));\n"
+		"	return vec4(val, 1.0);\n}\n"
+		"vec4 Dither(vec4 c)\n{\n"
+		"	if (ColorScale == 0.0) return c;\n"
+		"	vec2 texSize = vec2(textureSize(DitherTexture, 0));\n"
+		"	float threshold = texture(DitherTexture, gl_FragCoord.xy / texSize).r;\n"
+		"	return vec4(floor(c.rgb * ColorScale + threshold) / ColorScale, c.a);\n}\n"
+		"void main() { FragColor = Dither(ApplyGamma(FragColor)); }\n",
+		"uniform vec4 MapStart;\nuniform vec4 MapRange;\n"
+		"void main()\n{\n"
+		"	vec4 frag = FragColor;\n"
+		"	frag.rgb = clamp(pow(frag.rgb, vec3(MapStart.a)), 0.0, 1.0);\n"
+		"	if (MapRange.a == 0.0)\n	{\n"
+		"		float gray = (frag.r * 0.3 + frag.g * 0.56 + frag.b * 0.14);\n"
+		"		vec4 cm = MapStart + gray * MapRange;\n"
+		"		frag.rgb = clamp(cm.rgb, 0.0, 1.0);\n	}\n"
+		"	FragColor = frag;\n}\n"
+	};
+	FString fragmentSource = gl.framebufferFetch == 1
+		? "#version 300 es\n#extension GL_EXT_shader_framebuffer_fetch : require\nprecision highp float;\n"
+		  "layout(location = 0) inout vec4 FragColor;\n"
+		: "#version 300 es\n#extension GL_EXT_shader_framebuffer_fetch_non_coherent : require\nprecision highp float;\n"
+		  "layout(location = 0, noncoherent) inout vec4 FragColor;\n";
+	fragmentSource << bodies[which];
+	const char *sources[2] = { vertexSource, fragmentSource.GetChars() };
+	const GLenum types[2] = { GL_VERTEX_SHADER, GL_FRAGMENT_SHADER };
+	GLuint built = glCreateProgram();
+	bool ok = built != 0;
+	for (int i = 0; i < 2 && ok; i++)
+	{
+		GLuint shader = glCreateShader(types[i]);
+		glShaderSource(shader, 1, &sources[i], nullptr);
+		glCompileShader(shader);
+		GLint status = 0;
+		glGetShaderiv(shader, GL_COMPILE_STATUS, &status);
+		if (status) glAttachShader(built, shader);
+		else ok = false;
+		glDeleteShader(shader);
+	}
+	if (ok)
+	{
+		glBindAttribLocation(built, VATTR_VERTEX, "PositionInProjection");
+		glLinkProgram(built);
+		GLint status = 0;
+		glGetProgramiv(built, GL_LINK_STATUS, &status);
+		ok = status != 0;
+	}
+	if (!ok)
+	{
+		Printf("GL: the window frames' %s program did not build\n", which == 0 ? "colour mapping" : "colormap");
+		if (built != 0) glDeleteProgram(built);
+		return false;
+	}
+	program = built;
+	static const char *const names[2][7] = {
+		{ "InvGamma", "Contrast", "Saturation", "BlackPoint", "WhitePoint", "ColorScale", "GrayFormula" },
+		{ "MapStart", "MapRange", nullptr, nullptr, nullptr, nullptr, nullptr } };
+	for (int i = 0; i < 7; i++)
+		uniforms[i] = names[which][i] != nullptr ? glGetUniformLocation(built, names[which][i]) : -1;
+	uniforms[7] = glGetUniformLocation(built, "DitherTexture");
+	return true;
+}
+
+// the program bound with the window bound, its draw made over the window (a non-coherent fetch waits for what the
+// frame drew first)
+static void DrawFetchQuad(FGLRenderer *renderer)
+{
+	if (gl.framebufferFetch == 2)
+	{
+		typedef void (APIENTRY *FETCHBARRIER)(void);
+		((FETCHBARRIER)gl.pFramebufferFetchBarrier)();
+	}
+	renderer->RenderScreenQuad();
+}
+
+bool FGLRenderer::ColormapWindowInPlace(int fixedcm, float flash)
+{
+	// the post process's colormap pass (PPColormap::Render), same uniforms
+	float mapStart[4], mapRange[4];
+	if (fixedcm < CM_FIRSTSPECIALCOLORMAP || fixedcm >= CM_MAXCOLORMAP)
+	{
+		if (flash == 1.f) return false;
+		mapStart[0] = mapStart[1] = mapStart[2] = 0.f; mapStart[3] = flash;
+		mapRange[0] = mapRange[1] = mapRange[2] = 0.f; mapRange[3] = 1.f;
+	}
+	else
+	{
+		const FSpecialColormap *scm = &SpecialColormaps[fixedcm - CM_FIRSTSPECIALCOLORMAP];
+		for (int i = 0; i < 3; i++)
+		{
+			mapStart[i] = scm->ColorizeStart[i];
+			mapRange[i] = scm->ColorizeEnd[i] - scm->ColorizeStart[i];
+		}
+		mapStart[3] = flash;
+		mapRange[3] = 0.f;
+	}
+	if (mFetchFailed[1] || (mFetchPrograms[1] == 0 && !(mFetchFailed[1] = !BuildFetchProgram(1, mFetchPrograms[1], mFetchUniforms[1]))))
+		return false;
+	FGLPostProcessState savedState;
+	mBuffers->BindCurrentFB();	// the window
+	const IntRect &viewport = screen->mScreenViewport;
+	glViewport(viewport.left, viewport.top, viewport.width, viewport.height);
+	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+	glUseProgram(mFetchPrograms[1]);
+	glUniform4fv(mFetchUniforms[1][0], 1, mapStart);
+	glUniform4fv(mFetchUniforms[1][1], 1, mapRange);
+	DrawFetchQuad(this);
+	return true;
+}
+
+bool FGLRenderer::ColorMapWindowInPlace()
+{
+	if (PresentNeutral() || framebuffer->IsHWGammaActive())
+		return false;
+	if (mFetchFailed[0] || (mFetchPrograms[0] == 0 && !(mFetchFailed[0] = !BuildFetchProgram(0, mFetchPrograms[0], mFetchUniforms[0]))))
+		return false;
+	FGLPostProcessState savedState;
+	savedState.SaveTextureBindings(2);
+	mBuffers->BindCurrentFB();	// the window
+	glViewport(0, 0, framebuffer->GetClientWidth(), framebuffer->GetClientHeight());
+	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+	mBuffers->BindDitherTexture(1);
+	glActiveTexture(GL_TEXTURE0);
+	glUseProgram(mFetchPrograms[0]);
+	glUniform1f(mFetchUniforms[0][0], 1.0f / clamp<float>(vid_gamma, 0.1f, 4.f));
+	glUniform1f(mFetchUniforms[0][1], clamp<float>(vid_contrast, 0.1f, 3.f));
+	glUniform1f(mFetchUniforms[0][2], clamp<float>(vid_saturation, -15.0f, 15.f));
+	glUniform1f(mFetchUniforms[0][3], clamp<float>(vid_i_blackpoint, 0.f, 1.f));
+	glUniform1f(mFetchUniforms[0][4], clamp<float>(vid_i_whitepoint, 0.f, 5.f));
+	glUniform1f(mFetchUniforms[0][5], PresentColorScale());
+	glUniform1i(mFetchUniforms[0][6], static_cast<int>(gl_satformula));
+	glUniform1i(mFetchUniforms[0][7], 1);
+	DrawFetchQuad(this);
+	return true;
+}
 
 void FGLRenderer::RenderScreenQuad()
 {
@@ -58,6 +275,15 @@ void FGLRenderer::RenderScreenQuad()
 
 void FGLRenderer::PostProcessScene(int fixedcm, float flash, const std::function<void()> &afterBloomDrawEndScene2D)
 {
+	if (mBuffers->WindowFrame())
+	{
+		// a window frame has no effect to run: the weapon and the end scene 2D into the window, then the colormap as
+		// Pass2 would have drawn it
+		mBuffers->BindCurrentFB();
+		if (afterBloomDrawEndScene2D) afterBloomDrawEndScene2D();
+		ColormapWindowInPlace(fixedcm, flash);
+		return;
+	}
 	int sceneWidth = mBuffers->GetSceneWidth();
 	int sceneHeight = mBuffers->GetSceneHeight();
 
@@ -153,6 +379,16 @@ void FGLRenderer::Flush()
 
 void FGLRenderer::CopyToBackbuffer(const IntRect *bounds, bool applyGamma)
 {
+	if (!bounds && mBuffers->WindowFrame())
+	{
+		// a window frame: the 2D into the window, the mapping in place, nothing to copy
+		screen->Draw2D();
+		twod->Clear();
+		if (applyGamma) ColorMapWindowInPlace();
+		// a frame drawn before the next BeginFrame (a wipe's, the startup screen's) clears the window again
+		mBuffers->SetWindowFrame(true);
+		return;
+	}
 	screen->Draw2D();	// draw all pending 2D stuff before copying the buffer
 	twod->Clear();
 

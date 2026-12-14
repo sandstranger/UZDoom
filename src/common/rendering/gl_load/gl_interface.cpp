@@ -210,6 +210,15 @@ static void LoadESCapabilities()
 		gl.bufferstorage = gl.pBufferStorage != nullptr;
 	}
 
+	gl.framebufferFetch = 0;
+	gl.pFramebufferFetchBarrier = nullptr;
+	if (CheckExtension("GL_EXT_shader_framebuffer_fetch"))
+		gl.framebufferFetch = 1;
+	else if (CheckExtension("GL_EXT_shader_framebuffer_fetch_non_coherent")
+			&& (gl.pFramebufferFetchBarrier = GetESProc("glFramebufferFetchBarrierEXT")) != nullptr)
+		gl.framebufferFetch = 2;
+	Printf("GL framebuffer fetch: %s\n", gl.framebufferFetch == 1 ? "coherent" : gl.framebufferFetch == 2 ? "non-coherent" : "no");
+
 	glGetIntegerv(GL_MAX_FRAGMENT_UNIFORM_COMPONENTS, &v);
 	gl.maxuniforms = v;
 	glGetIntegerv(GL_MAX_UNIFORM_BLOCK_SIZE, &v);

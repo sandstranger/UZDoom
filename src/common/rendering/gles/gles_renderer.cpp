@@ -93,6 +93,7 @@ FGLRenderer::~FGLRenderer()
 	if (mScreenBuffers) delete mScreenBuffers;
 	mBuffers = mSaveBuffers = mScreenBuffers = nullptr;
 	if (mPresentShader) delete mPresentShader;
+	if (mFetchPresentProgram != 0) glDeleteProgram(mFetchPresentProgram);
 }
 
 //===========================================================================
@@ -290,6 +291,8 @@ void FGLRenderer::BindToFrameBuffer(FTexture *tex)
 void FGLRenderer::BeginFrame()
 {
 	mScreenBuffers->Setup(screen->mScreenViewport.width, screen->mScreenViewport.height, screen->mSceneViewport.width, screen->mSceneViewport.height);
+	// straight into the window when nothing of the frame needs the scene texture (gles_postprocess.cpp)
+	mScreenBuffers->SetWindowFrame(WindowFrameWanted());
 }
 
 }

@@ -1035,6 +1035,13 @@ static bool UseMSRTT()
 	void FGLRenderBuffers::BindSceneFB(bool sceneData)
 	{
 		rtStatsGLES.fboBinds++;
+		if (mWindowFrame)
+		{
+			// a window frame: the scene into the window; the pipeline keeps its last image where it is (the wipe's
+			// start screen, ReadableFB)
+			BindWindow();
+			return;
+		}
 		// a new scene: the pipeline starts over at the scene texture
 		mCurrentPipelineTexture = 0;
 		mSceneFBCurrent = true;
@@ -1071,6 +1078,11 @@ static bool UseMSRTT()
 	{
 #ifndef NO_RENDER_BUFFER
 		rtStatsGLES.fboBinds++;
+		if (mWindowFrame)
+		{
+			BindWindow();	// (no effect runs in a window frame: everything of it goes into the window)
+			return;
+		}
 		if (mCurrentPipelineTexture == 0 && mSceneFBCurrent)
 		{
 			mResolvePending = true;
@@ -1115,6 +1127,31 @@ static bool UseMSRTT()
 	{
 		rtStatsGLES.fboBinds++;
 		glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	}
+
+	//==========================================================================
+	//
+	// A window frame's binds of the scene frame buffer: the window, cleared the
+	// first time it is bound in the frame (the shadow map, the camera views and
+	// the wipe's copies come before the scene: cleared at the frame's start, the
+	// window's clear would be a pass of its own, stored, then loaded back for
+	// the scene). Every mask on, no scissor: what the engine's state starts from.
+	//
+	//==========================================================================
+
+	void FGLRenderBuffers::BindWindow()
+	{
+		glBindFramebuffer(GL_FRAMEBUFFER, 0);
+		if (!mWindowClearPending) return;
+		mWindowClearPending = false;
+		glDisable(GL_SCISSOR_TEST);
+		glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+		glDepthMask(GL_TRUE);
+		glStencilMask(0xff);
+		glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+		glClearDepthf(1.0f);
+		glClearStencil(0);
+		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
 	}
 
 	//==========================================================================

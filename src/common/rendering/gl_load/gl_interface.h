@@ -59,6 +59,10 @@ struct RenderContext
 	// coherent mappings are not reliable on every driver (Mali).
 	bool bufferstorage;
 	void *pBufferStorage;	// glBufferStorageEXT
+	// EXT_shader_framebuffer_fetch (GLES): 0 none, 1 coherent, 2 the non-coherent one. The window frames' colour
+	// mapping and colormap read each pixel where they draw it (FGLRenderer::WindowFrameWanted)
+	int framebufferFetch;
+	void *pFramebufferFetchBarrier;	// glFramebufferFetchBarrierEXT
 	int max_texturesize;
 	char * vendorstring;
 	char * modelstring;

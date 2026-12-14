@@ -754,6 +754,7 @@ void FGLRenderBuffers::ClearFrameBuffer(bool stencil, bool depth)
 
 void FGLRenderBuffers::BlitSceneToTexture()
 {
+	if (mWindowFrame) return;	// the scene is in the window: the pipeline keeps its last image
 	mCurrentPipelineTexture = 0;
 
 	if (mSceneSamples <= 1 || mMSAAMode == MSAA_RenderToTexture)
@@ -1039,6 +1040,11 @@ void FGLRenderBuffers::CreateShadowMap()
 void FGLRenderBuffers::BindSceneFB(bool sceneData)
 {
 	rtStatsGL.fboBinds++;
+	if (mWindowFrame)
+	{
+		BindWindow();	// (no SSAO in a window frame: no scene data)
+		return;
+	}
 	glBindFramebuffer(GL_FRAMEBUFFER, sceneData ? mSceneDataFB.handle : mSceneFB.handle);
 }
 
@@ -1122,6 +1128,11 @@ void FGLRenderBuffers::BindCurrentTexture(int index, int filter, int wrap)
 void FGLRenderBuffers::BindCurrentFB()
 {
 	rtStatsGL.fboBinds++;
+	if (mWindowFrame)
+	{
+		BindWindow();	// (no effect runs in a window frame: everything of it goes into the window)
+		return;
+	}
 	// Without MSAA the scene frame buffer renders into pipeline texture 0 itself. While that
 	// texture is current, drawing on through the scene frame buffer keeps the scene, the HUD and
 	// the 2D in one render pass on a tiler; another frame buffer object with the same texture ends
@@ -1191,6 +1202,41 @@ void FGLRenderBuffers::BindOutputFB()
 {
 	rtStatsGL.fboBinds++;
 	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+}
+
+//==========================================================================
+//
+// A window frame's binds of the scene frame buffer: the window, cleared the
+// first time it is bound in the frame (the shadow map, the camera views and
+// the wipe's copies come before the scene: cleared at the frame's start, the
+// window's clear would be a pass of its own, stored, then loaded back for
+// the scene). Every mask on, no scissor: what the engine's state starts from.
+//
+//==========================================================================
+
+void FGLRenderBuffers::BindWindow()
+{
+	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	if (!mWindowClearPending) return;
+	mWindowClearPending = false;
+	glDisable(GL_SCISSOR_TEST);
+	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+	glDepthMask(GL_TRUE);
+	glStencilMask(0xff);
+	glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+	glClearDepth(1.0);
+	glClearStencil(0);
+	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+}
+
+// the frame buffer of the current pipeline image (the wipe's copies), a window frame's or not
+void FGLRenderBuffers::BindImageFB()
+{
+	rtStatsGL.fboBinds++;
+	if (mCurrentPipelineTexture == 0 && mSceneSharesPipeline && mSceneFB)
+		glBindFramebuffer(GL_FRAMEBUFFER, mSceneFB.handle);
+	else
+		mPipelineFB[mCurrentPipelineTexture].Bind();
 }
 
 //==========================================================================

@@ -1226,6 +1226,25 @@ void PPCustomShaderInstance::AddUniformField(size_t &offset, const FString &name
 }
 
 
+bool PPTonemap::Active() const
+{
+	return level_tonemap != ETonemapMode::None || ETonemapMode((int)gl_tonemap) != ETonemapMode::None;
+}
+
+bool Postprocess::EffectsActive() const
+{
+	if (gl_bloom || gl_lens || gl_fxaa != 0 || gl_ssao != 0 || tonemap.Active())
+		return true;
+	if (gl_custompost)
+	{
+		for (const auto &shader : PostProcessShaders)
+		{
+			if (shader.Enabled) return true;
+		}
+	}
+	return false;
+}
+
 void Postprocess::Pass1(PPRenderState* state, int fixedcm, int sceneWidth, int sceneHeight)
 {
 	exposure.Render(state, sceneWidth, sceneHeight);

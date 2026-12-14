@@ -594,6 +594,7 @@ class PPTonemap
 public:
 	void SetTonemapMode(ETonemapMode tm) { level_tonemap = tm; }
 	void Render(PPRenderState *renderstate);
+	bool Active() const;
 	void ClearTonemapPalette() { PaletteTexture = {}; }
 
 private:
@@ -917,6 +918,9 @@ public:
 	void SetNoAmbientOcclusion() { ssao.SetNoAmbientOcclusion(); }
 	void Pass1(PPRenderState *state, int fixedcm, int sceneWidth, int sceneHeight);
 	void Pass2(PPRenderState* state, int fixedcm, float flash, int sceneWidth, int sceneHeight);
+	// Whether a pass of Pass1 / Pass2 (but the colormap), the SSAO or a custom shader of the mods would draw: the
+	// GL and GLES renderers draw a frame without any straight into the window (their window frames)
+	bool EffectsActive() const;
 };
 
 

@@ -421,6 +421,19 @@ namespace OpenGLESRenderer
 				gles.invalidateFramebuffer = true;
 		}
 
+		// The window frames' colour mapping (FGLRenderer::CopyToBackbuffer): each pixel read where it is drawn
+		gles.framebufferFetch = 0;
+		gles.pFramebufferFetchBarrier = nullptr;
+		if (gles.esVersion > 0)
+		{
+			if (CheckExtension("GL_EXT_shader_framebuffer_fetch"))
+				gles.framebufferFetch = 1;
+			else if (es3 && CheckExtension("GL_EXT_shader_framebuffer_fetch_non_coherent")
+					&& (gles.pFramebufferFetchBarrier = GetProc("glFramebufferFetchBarrierEXT")) != nullptr)
+				gles.framebufferFetch = 2;
+		}
+		Printf("GLES framebuffer fetch: %s\n", gles.framebufferFetch == 1 ? "coherent" : gles.framebufferFetch == 2 ? "non-coherent" : "no");
+
 		gles.msrtt = gles.msrttMaxSamples = 0;
 		gles.pFramebufferTexture2DMultisample = gles.pRenderbufferStorageMultisampleRTT = nullptr;
 		if (gles.esVersion > 0)

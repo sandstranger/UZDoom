@@ -115,6 +115,10 @@ FGLRenderer::~FGLRenderer()
 	}
 	if (mBuffers) delete mBuffers;
 	if (mSaveBuffers) delete mSaveBuffers;
+	for (unsigned int program : mFetchPrograms)
+	{
+		if (program != 0) glDeleteProgram(program);
+	}
 	if (mPresentShader) delete mPresentShader;
 	if (mPresent3dCheckerShader) delete mPresent3dCheckerShader;
 	if (mPresent3dColumnShader) delete mPresent3dColumnShader;
@@ -216,6 +220,8 @@ void FGLRenderer::BeginFrame()
 {
 	mScreenBuffers->Setup(screen->mScreenViewport.width, screen->mScreenViewport.height, screen->mSceneViewport.width, screen->mSceneViewport.height);
 	// mSaveBuffers are set up by SetSaveBuffers when a savegame picture is rendered.
+	// Straight into the window when nothing of the frame needs the pipeline (gl_postprocess.cpp)
+	mScreenBuffers->SetWindowFrame(WindowFrameWanted());
 }
 
 }

@@ -170,6 +170,13 @@ public:
 
 	void BindOutputFB();
 
+	// A window frame (FGLRenderer::BeginFrame: nothing of the frame needs the scene texture): the scene frame
+	// buffer's binds go to the window instead, whose clear waits for the first of them. The scene texture keeps
+	// the last image drawn into it (the wipe's start screen reads it).
+	void SetWindowFrame(bool on) { mWindowFrame = on; mWindowClearPending = on; }
+	bool WindowFrame() const { return mWindowFrame; }
+	int GetSceneSamples() const { return mSceneSamples; }
+
 	void BindDitherTexture(int texunit);
 
 	// Multisampled scene (renderbuffer path): the color is resolved into the scene texture
@@ -260,6 +267,10 @@ private:
 	uint64_t mPipelineDepthLastUse = 0;			// GLESRenderTargetPool::Frame()
 	int mCurrentPipelineTexture = 0;
 	bool mSceneFBCurrent = true;
+
+	void BindWindow();
+	bool mWindowFrame = false;
+	bool mWindowClearPending = false;
 
 	static bool FailedCreate;
 

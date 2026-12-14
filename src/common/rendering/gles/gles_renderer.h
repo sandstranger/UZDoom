@@ -97,6 +97,16 @@ public:
 
 	void CopyToBackbuffer(const IntRect *bounds, bool applyGamma);
 	void DrawPresentTexture(const IntRect &box, bool applyGamma);
+	// A window frame's brightness, contrast and saturation: one draw at the end of the window's pass that reads each
+	// pixel where it is (framebuffer fetch); false when it drew nothing
+	bool ColorMapWindowInPlace();
+	// whether the frame about to be drawn can go straight into the window (BeginFrame)
+	bool WindowFrameWanted();
+	bool mForceFrameTarget = false;	// the frame a wipe starts in: its end screen is read from the scene texture
+	int mFramesSinceTarget = 0;
+	unsigned int mFetchPresentProgram = 0;	// ColorMapWindowInPlace's
+	int mFetchPresentUniforms[5] = {};
+	bool mFetchPresentFailed = false;
 	void Flush();
 	void BeginFrame();
 

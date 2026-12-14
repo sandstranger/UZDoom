@@ -109,6 +109,18 @@ public:
 	void Flush();
 	void BeginFrame();
 
+	// Window frames (gl_postprocess.cpp): whether the frame about to be drawn can go straight into the window, and
+	// the draws a window frame makes at the end of its pass reading each pixel where it is (framebuffer fetch): the
+	// special colormap, the present's colour mapping. False when they drew nothing.
+	bool WindowFrameWanted();
+	bool ColormapWindowInPlace(int fixedcm, float flash);
+	bool ColorMapWindowInPlace();
+	bool mForceFrameTarget = false;	// the frame a wipe starts in: its end screen is read from the pipeline
+	int mFramesSinceTarget = 0;
+	unsigned int mFetchPrograms[2] = {};	// the colour mapping, the colormap
+	int mFetchUniforms[2][8] = {};
+	bool mFetchFailed[2] = {};
+
 	bool StartOffscreen();
 	void EndOffscreen();
 

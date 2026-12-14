@@ -1921,6 +1921,9 @@ int OpenGLFrameBuffer::GetShaderCount()
 
 FTexture *OpenGLFrameBuffer::WipeStartScreen()
 {
+	// the frame the wipe starts in goes through the pipeline: WipeEndScreen reads it (a window frame's image is gone
+	// with the swap). The start screen itself is the pipeline's last image (FGLRenderer::WindowFrameWanted).
+	if (GLRenderer != nullptr) GLRenderer->mForceFrameTarget = true;
 	const auto &viewport = screen->mScreenViewport;
 
 	auto tex = new FWrapperTexture(viewport.width, viewport.height, 1);
@@ -1930,7 +1933,7 @@ FTexture *OpenGLFrameBuffer::WipeStartScreen()
 #endif
 	static_cast<FHardwareTexture*>(tex->GetSystemTexture())->Bind(0, false);
 
-	GLRenderer->mBuffers->BindCurrentFB();
+	GLRenderer->mBuffers->BindImageFB();	// (not the window of a window frame)
 	glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, viewport.left, viewport.top, viewport.width, viewport.height);
 	return tex;
 }
@@ -1953,7 +1956,7 @@ FTexture *OpenGLFrameBuffer::WipeEndScreen()
 	glFinish();
 #endif
 	static_cast<FHardwareTexture*>(tex->GetSystemTexture())->Bind(0, false);
-	GLRenderer->mBuffers->BindCurrentFB();
+	GLRenderer->mBuffers->BindImageFB();
 	glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, viewport.left, viewport.top, viewport.width, viewport.height);
 	return tex;
 }
