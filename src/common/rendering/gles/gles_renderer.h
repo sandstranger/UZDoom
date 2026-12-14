@@ -100,8 +100,10 @@ public:
 	// A window frame's brightness, contrast and saturation: one draw at the end of the window's pass that reads each
 	// pixel where it is (framebuffer fetch); false when it drew nothing
 	bool ColorMapWindowInPlace();
-	// whether the frame about to be drawn can go straight into the window (BeginFrame)
-	bool WindowFrameWanted();
+	// how much of the frame about to be drawn can go into the window (BeginFrame): 2 all of it, 1 the last pass of its
+	// post process and what follows it (the window tail), 0 nothing
+	int WindowOutputWanted();
+	bool mWindowTailWanted = false;	// this frame's post process may end in the window (PPRenderState::FinalOutputToWindow)
 	bool mForceFrameTarget = false;	// the frame a wipe starts in: its end screen is read from the scene texture
 	int mFramesSinceTarget = 0;
 	unsigned int mFetchPresentProgram = 0;	// ColorMapWindowInPlace's

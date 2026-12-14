@@ -219,6 +219,27 @@ public:
 		Output.Texture = nullptr;
 	}
 
+	// The OpenGL and OpenGL ES backends' offer (their window tail, FGLRenderer::WindowOutputWanted): the pass that
+	// ends the post process writes the window itself instead of the next pipeline texture, the backend draws the
+	// rest of the frame (the 2D) into the window and maps its colours there, and the present (a read of the whole
+	// image and a write of the window) is gone. Postprocess::Pass2 and PPCustomShaders::Run hand the offer to that
+	// one pass, which takes it with SetOutputFinal; a backend switches to the window only once that pass draws, so
+	// a pass left out (its program failed) leaves the frame in the pipeline. Clear keeps it.
+	bool FinalOutputToWindow = false;
+
+	void SetOutputFinal()
+	{
+		if (FinalOutputToWindow)
+		{
+			FinalOutputToWindow = false;
+			SetOutputSwapChain();
+		}
+		else
+		{
+			SetOutputNext();
+		}
+	}
+
 	void SetOutputShadowMap()
 	{
 		Output.Type = PPTextureType::ShadowMap;
@@ -850,9 +871,10 @@ class PPCustomShaderInstance
 public:
 	PPCustomShaderInstance(PostProcessShader *desc, std::unique_ptr<PPPersistentBuffer> *lastInputTexture);
 
-	void Run(PPRenderState *renderstate);
+	void Run(PPRenderState *renderstate, bool last = false);
 
 	PostProcessShader *Desc = nullptr;
+	bool UsesLastInput = true;	// its source names LastInputTexture (or includes another file)
 
 private:
 	void AddUniformField(size_t &offset, const FString &name, UniformType type, size_t fieldsize, size_t alignment = 0);
@@ -875,6 +897,8 @@ class PPCustomShaders
 public:
 	void Run(PPRenderState *renderstate, FString target);
 	void UpdateLastInputTexture(PPRenderState *renderstate);
+	bool AnyEnabled(const char *target);
+	bool AnyEnabledUsesLastInput();
 
 private:
 	void CreateShaders();

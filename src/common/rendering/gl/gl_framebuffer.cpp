@@ -1922,7 +1922,7 @@ int OpenGLFrameBuffer::GetShaderCount()
 FTexture *OpenGLFrameBuffer::WipeStartScreen()
 {
 	// the frame the wipe starts in goes through the pipeline: WipeEndScreen reads it (a window frame's image is gone
-	// with the swap). The start screen itself is the pipeline's last image (FGLRenderer::WindowFrameWanted).
+	// with the swap). The start screen itself is the pipeline's last image (FGLRenderer::WindowOutputWanted).
 	if (GLRenderer != nullptr) GLRenderer->mForceFrameTarget = true;
 	const auto &viewport = screen->mScreenViewport;
 

@@ -291,8 +291,11 @@ void FGLRenderer::BindToFrameBuffer(FTexture *tex)
 void FGLRenderer::BeginFrame()
 {
 	mScreenBuffers->Setup(screen->mScreenViewport.width, screen->mScreenViewport.height, screen->mSceneViewport.width, screen->mSceneViewport.height);
-	// straight into the window when nothing of the frame needs the scene texture (gles_postprocess.cpp)
-	mScreenBuffers->SetWindowFrame(WindowFrameWanted());
+	// straight into the window when nothing of the frame needs the scene texture, or from the last pass of its post
+	// process on (gles_postprocess.cpp)
+	const int windowOutput = WindowOutputWanted();
+	mScreenBuffers->SetWindowFrame(windowOutput == 2);
+	mWindowTailWanted = windowOutput == 1;
 }
 
 }

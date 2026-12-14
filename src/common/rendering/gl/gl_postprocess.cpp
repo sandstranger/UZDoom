@@ -68,6 +68,10 @@ namespace OpenGLRenderer
 // reading each pixel where it is (EXT_shader_framebuffer_fetch); without the extension every frame keeps the
 // pipeline.
 //
+// A frame whose effects read the pipeline (a mod's post process shaders, FXAA, the tonemap) keeps it up to the last
+// pass of its post process, which writes the window instead (the window tail: PPRenderState::FinalOutputToWindow);
+// the 2D follows in the window, the colour mapping in place as above, and the present is gone as well.
+//
 //-----------------------------------------------------------------------------
 
 static float PresentColorScale()
@@ -82,18 +86,18 @@ static bool PresentNeutral()
 		&& fabsf(clamp<float>(vid_i_whitepoint, 0.f, 5.f) - 1.f) < 1e-4f && PresentColorScale() == 0.0f;
 }
 
-bool FGLRenderer::WindowFrameWanted()
+int FGLRenderer::WindowOutputWanted()
 {
-	bool window = gl_windowframes && gl.esversion > 0 && gl.framebufferFetch != 0 && mBuffers == mScreenBuffers
-		&& mScreenBuffers->GetSceneSamples() <= 1 && VRMode::GetVRMode(true)->mEyeCount == 1 && !vid_hdr_active;
+	bool window = gl_windowframes && gl.esversion > 0 && mBuffers == mScreenBuffers && VRMode::GetVRMode(true)->mEyeCount == 1
+		&& !vid_hdr_active;
 	if (mForceFrameTarget)
 	{
 		// the frame a wipe starts in: WipeEndScreen reads the pipeline
 		mForceFrameTarget = false;
 		window = false;
 	}
-	// the menus (their blur reads the pipeline), the effects and the SSAO
-	window = window && menuactive == MENU_Off && !hw_postprocess.EffectsActive();
+	// the menus: their blur reads the pipeline
+	window = window && menuactive == MENU_Off;
 	if (window)
 	{
 		// the image is the window's, pixel for pixel: no scaling, no letterbox
@@ -105,12 +109,22 @@ bool FGLRenderer::WindowFrameWanted()
 			&& viewport.width == clientWidth && viewport.height == clientHeight
 			&& mScreenBuffers->GetWidth() == clientWidth && mScreenBuffers->GetHeight() == clientHeight;
 	}
+	// the present's colour mapping, after the 2D: nothing to do at the defaults or with the hardware's gamma ramp,
+	// else a draw reading each pixel in place
+	window = window && (PresentNeutral() || framebuffer->IsHWGammaActive() || gl.framebufferFetch != 0);
 	// The wipe's start screen is the pipeline's last image: a frame through it every half second at 60 fps, and when
 	// the game is about to change its state (a wipe follows that)
 	if (window && (gameaction != ga_nothing || ++mFramesSinceTarget >= 30))
 		window = false;
-	if (!window) mFramesSinceTarget = 0;
-	return window;
+	if (!window)
+	{
+		mFramesSinceTarget = 0;
+		return 0;
+	}
+	// the whole frame: no MSAA, no effect, no SSAO, and the special colormap drawn in place too
+	if (gl.framebufferFetch != 0 && mScreenBuffers->GetSceneSamples() <= 1 && !hw_postprocess.EffectsActive())
+		return 2;
+	return 1;
 }
 
 // one of the window frames' programs: 0 the present's colour mapping (shaders/pp/present.fp), 1 the colormap
@@ -296,6 +310,10 @@ void FGLRenderer::PostProcessScene(int fixedcm, float flash, const std::function
 	hw_postprocess.Pass1(&renderstate, fixedcm, sceneWidth, sceneHeight);
 	mBuffers->BindCurrentFB();
 	if (afterBloomDrawEndScene2D) afterBloomDrawEndScene2D();
+	// the window tail: the last pass of Pass2 writes the window, unless the screen stage's shaders come after the
+	// 2D (their last one takes it then, CopyToBackbuffer) or a shader reads the last input (it holds Pass2's result)
+	renderstate.FinalOutputToWindow = mWindowTailWanted && mBuffers == mScreenBuffers
+		&& !hw_postprocess.customShaders.AnyEnabled("screen") && !hw_postprocess.customShaders.AnyEnabledUsesLastInput();
 	hw_postprocess.Pass2(&renderstate, fixedcm, flash, sceneWidth, sceneHeight);
 }
 
@@ -379,9 +397,12 @@ void FGLRenderer::Flush()
 
 void FGLRenderer::CopyToBackbuffer(const IntRect *bounds, bool applyGamma)
 {
+	const bool windowTail = mWindowTailWanted && mBuffers == mScreenBuffers;
+	mWindowTailWanted = false;	// (a copy outside the frame, the startup screen's, keeps the pipeline)
 	if (!bounds && mBuffers->WindowFrame())
 	{
-		// a window frame: the 2D into the window, the mapping in place, nothing to copy
+		// a window frame, or the post process ended in the window: the 2D into the window, the mapping in place,
+		// nothing to copy
 		screen->Draw2D();
 		twod->Clear();
 		if (applyGamma) ColorMapWindowInPlace();
@@ -393,7 +414,15 @@ void FGLRenderer::CopyToBackbuffer(const IntRect *bounds, bool applyGamma)
 	twod->Clear();
 
 	GLPPRenderState renderstate(mBuffers);
+	// the window tail of the screen stage: its last shader writes the window, after the 2D
+	renderstate.FinalOutputToWindow = !bounds && windowTail && !hw_postprocess.customShaders.AnyEnabledUsesLastInput();
 	hw_postprocess.customShaders.Run(&renderstate, "screen");
+	if (!bounds && mBuffers->WindowFrame())
+	{
+		if (applyGamma) ColorMapWindowInPlace();
+		mBuffers->SetWindowFrame(true);
+		return;
+	}
 
 	FGLDebug::PushGroup("CopyToBackbuffer");
 	FGLPostProcessState savedState;

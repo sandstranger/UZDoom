@@ -1318,6 +1318,13 @@ static bool UseMSRTT()
 				backend->FB = buffers->CreateFrameBuffer("PPTextureFB", backend->Tex);
 			break;
 		}
+
+		case PPTextureType::SwapChain:
+			// the window tail (PPRenderState::FinalOutputToWindow): the pass that ends the post process draws the
+			// window, cleared as it is bound (nothing of it loaded into a tile); the rest of the frame follows it there
+			buffers->SetWindowFrame(true);
+			buffers->BindCurrentFB();
+			break;
 		}
 
 		// Set blend mode

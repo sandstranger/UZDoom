@@ -27,6 +27,8 @@
 #include "hwrenderer/postprocessing/hw_postprocessshader.h"
 #include <random>
 #include "texturemanager.h"
+#include "filesystem.h"
+#include "cmdlib.h"
 
 #include "stats.h"
 
@@ -347,7 +349,7 @@ void PPLensDistort::Render(PPRenderState *renderstate)
 	renderstate->Uniforms.Set(uniforms);
 	renderstate->Viewport = screen->mScreenViewport;
 	renderstate->SetInputCurrent(0, PPFilterMode::Linear);
-	renderstate->SetOutputNext();
+	renderstate->SetOutputFinal();
 	renderstate->SetNoBlend();
 	renderstate->Draw();
 
@@ -382,6 +384,7 @@ void PPFXAA::Render(PPRenderState *renderstate)
 	renderstate->Shader = &FXAA;
 	renderstate->Uniforms.Set(uniforms);
 	renderstate->SetInputCurrent(0, PPFilterMode::Linear);
+	renderstate->SetOutputFinal();
 	renderstate->Draw();
 
 	renderstate->PopGroup();
@@ -566,7 +569,7 @@ void PPColormap::Render(PPRenderState *renderstate, int fixedcm, float flash)
 	renderstate->Uniforms.Set(uniforms);
 	renderstate->Viewport = screen->mScreenViewport;
 	renderstate->SetInputCurrent(0);
-	renderstate->SetOutputNext();
+	renderstate->SetOutputFinal();
 	renderstate->SetNoBlend();
 	renderstate->Draw();
 
@@ -634,7 +637,7 @@ void PPTonemap::Render(PPRenderState *renderstate)
 	renderstate->SetInputCurrent(0);
 	if (current_tonemap == ETonemapMode::Palette)
 		renderstate->SetInputTexture(1, &PaletteTexture);
-	renderstate->SetOutputNext();
+	renderstate->SetOutputFinal();
 	renderstate->SetNoBlend();
 	renderstate->Draw();
 
@@ -923,32 +926,56 @@ void PPCustomShaders::Run(PPRenderState *renderstate, FString target)
 		mLastHeight = height;
 	}
 
-	for (auto &shader : mShaders)
+	// the last shader of the stage takes the window if the caller offered it (PPRenderState::FinalOutputToWindow)
+	int last = -1;
+	for (int i = 0; i < (int)mShaders.size(); i++)
 	{
+		if (mShaders[i]->Desc->Target == target && mShaders[i]->Desc->Enabled)
+			last = i;
+	}
+	for (int i = 0; i <= last; i++)
+	{
+		auto &shader = mShaders[i];
 		if (shader->Desc->Target == target && shader->Desc->Enabled)
 		{
-			shader->Run(renderstate);
+			shader->Run(renderstate, i == last);
 		}
 	}
 }
 
+bool PPCustomShaders::AnyEnabled(const char *target)
+{
+	if (!gl_custompost)
+		return false;
+	for (const auto &shader : PostProcessShaders)
+	{
+		if (shader.Enabled && shader.Target.Compare(target) == 0)	// (as Run's FString ==)
+			return true;
+	}
+	return false;
+}
+
+// whether an enabled shader reads LastInputTexture: the copy that keeps it runs only then, and the window tail would
+// change what it holds (the image before the pass that went into the window)
+bool PPCustomShaders::AnyEnabledUsesLastInput()
+{
+	if (!gl_custompost)
+		return false;
+	CreateShaders();
+	for (auto &shader : mShaders)
+	{
+		if (shader->Desc->Enabled && shader->UsesLastInput)
+			return true;
+	}
+	return false;
+}
+
 void PPCustomShaders::UpdateLastInputTexture(PPRenderState *renderstate)
 {
-	// Only for custom shaders that run: nothing else reads the last input, and keeping it is a copy
-	// of the whole scene every frame.
-	bool anyEnabled = false;
-	if (gl_custompost)
-	{
-		for (auto &shader : mShaders)
-		{
-			if (shader->Desc->Enabled)
-			{
-				anyEnabled = true;
-				break;
-			}
-		}
-	}
-	if (!anyEnabled)
+	// Only for custom shaders that run and read it (LastInputTexture in their source): nothing else reads the last
+	// input, and keeping it is a copy of the whole scene every frame. A shader that does not name it gets the old copy
+	// bound, or none, and never samples it.
+	if (!AnyEnabledUsesLastInput())
 		return;
 
 	int width = renderstate->Viewport.width;
@@ -986,6 +1013,14 @@ void PPCustomShaders::CreateShaders()
 
 PPCustomShaderInstance::PPCustomShaderInstance(PostProcessShader *desc, std::unique_ptr<PPPersistentBuffer> *lastInputTexture) : Desc(desc), LastInputTexture(lastInputTexture)
 {
+	// Does the program read the last input? Its source names the sampler, or includes another file that may.
+	const int lump = fileSystem.CheckNumForFullName(Desc->ShaderLumpName.GetChars());
+	if (lump >= 0)
+	{
+		const FString code = GetStringFromLump(lump);
+		UsesLastInput = code.IndexOf("LastInputTexture") >= 0 || code.IndexOf("#include") >= 0;
+	}
+
 	// Build an uniform block to be used as input
 	TMap<FString, PostProcessUniformValue>::Iterator it(Desc->Uniforms);
 	TMap<FString, PostProcessUniformValue>::Pair *pair;
@@ -1043,7 +1078,7 @@ PPCustomShaderInstance::PPCustomShaderInstance(PostProcessShader *desc, std::uni
 	Shader = PPShader(Desc->ShaderLumpName, prolog, Fields);
 }
 
-void PPCustomShaderInstance::Run(PPRenderState *renderstate)
+void PPCustomShaderInstance::Run(PPRenderState *renderstate, bool last)
 {
 	renderstate->PushGroup(Desc->Name);
 
@@ -1051,7 +1086,10 @@ void PPCustomShaderInstance::Run(PPRenderState *renderstate)
 	renderstate->Shader = &Shader;
 	renderstate->Viewport = screen->mScreenViewport;
 	renderstate->SetNoBlend();
-	renderstate->SetOutputNext();
+	if (last)
+		renderstate->SetOutputFinal();
+	else
+		renderstate->SetOutputNext();
 	//renderstate->SetDebugName(Desc->ShaderLumpName.GetChars());
 
 	SetTextures(renderstate);
@@ -1254,12 +1292,29 @@ void Postprocess::Pass1(PPRenderState* state, int fixedcm, int sceneWidth, int s
 
 void Postprocess::Pass2(PPRenderState* state, int fixedcm, float flash, int sceneWidth, int sceneHeight)
 {
+	// The backend's offer of the window (PPRenderState::FinalOutputToWindow) goes to the last effect that may draw,
+	// by the same tests that make each of them draw; one that then draws nothing leaves the frame in the pipeline.
+	int last = -1;
+	if (state->FinalOutputToWindow)
+	{
+		if (tonemap.Active()) last = 0;
+		if ((fixedcm >= CM_FIRSTSPECIALCOLORMAP && fixedcm < CM_MAXCOLORMAP) || flash != 1.f) last = 1;
+		if (gl_lens) last = 2;
+		if (gl_fxaa != 0) last = 3;
+		if (customShaders.AnyEnabled("scene")) last = 4;
+	}
+	state->FinalOutputToWindow = last == 0;
 	tonemap.Render(state);
+	state->FinalOutputToWindow = last == 1;
 	colormap.Render(state, fixedcm, flash);
+	state->FinalOutputToWindow = last == 2;
 	lens.Render(state);
+	state->FinalOutputToWindow = last == 3;
 	fxaa.Render(state);
 
+	state->FinalOutputToWindow = last == 4;
 	customShaders.Run(state, "scene");
+	state->FinalOutputToWindow = false;
 
 	customShaders.UpdateLastInputTexture(state);
 }

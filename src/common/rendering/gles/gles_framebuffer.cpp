@@ -608,7 +608,7 @@ void OpenGLFrameBuffer::UpdatePalette()
 FTexture *OpenGLFrameBuffer::WipeStartScreen()
 {
 	// the frame the wipe starts in goes through the scene texture: WipeEndScreen reads it (a window frame's image is
-	// gone with the swap). The start screen itself is the scene texture's last image (FGLRenderer::WindowFrameWanted).
+	// gone with the swap). The start screen itself is the scene texture's last image (FGLRenderer::WindowOutputWanted).
 	if (GLRenderer != nullptr) GLRenderer->mForceFrameTarget = true;
 	const auto &viewport = screen->mScreenViewport;
 

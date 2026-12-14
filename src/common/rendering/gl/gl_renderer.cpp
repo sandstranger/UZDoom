@@ -220,8 +220,11 @@ void FGLRenderer::BeginFrame()
 {
 	mScreenBuffers->Setup(screen->mScreenViewport.width, screen->mScreenViewport.height, screen->mSceneViewport.width, screen->mSceneViewport.height);
 	// mSaveBuffers are set up by SetSaveBuffers when a savegame picture is rendered.
-	// Straight into the window when nothing of the frame needs the pipeline (gl_postprocess.cpp)
-	mScreenBuffers->SetWindowFrame(WindowFrameWanted());
+	// Straight into the window when nothing of the frame needs the pipeline, or from the last pass of its post process
+	// on (gl_postprocess.cpp)
+	const int windowOutput = WindowOutputWanted();
+	mScreenBuffers->SetWindowFrame(windowOutput == 2);
+	mWindowTailWanted = windowOutput == 1;
 }
 
 }
