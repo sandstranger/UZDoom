@@ -296,6 +296,9 @@ public:
 	virtual void NextEye(int eyecount) {}
 	virtual void SetSceneRenderTarget(bool useSSAO) {}
 	virtual void UpdateShadowMap() {}
+	// dynamic light shadow maps: the storage buffer path by default; the GL renderer on GLES 3.2 and the GLES renderer
+	// have a texture path of their own
+	virtual bool ShadowMapsSupported() { return allowSSBO() && (hwcaps & RFL_SHADER_STORAGE_BUFFER); }
 	virtual void WaitForCommands(bool finish) {}
 	virtual void SetSaveBuffers(bool yes) {}
 	virtual void ImageTransitionScene(bool unknown) {}

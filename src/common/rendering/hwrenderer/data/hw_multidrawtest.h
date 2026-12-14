@@ -65,15 +65,27 @@ static const char *HW_TestMultiDrawIndirect(void *pMultiDrawArraysIndirect, void
 	auto multiDrawElements = (MultiDrawElementsIndirectProc)pMultiDrawElementsIndirect;
 	if (multiDrawArrays == nullptr || multiDrawElements == nullptr) return "no entry points";
 
-	static const char *vertexSource =
+	// GLSL ES 3.20 on OpenGL ES, GLSL 3.30 on desktop GL (4.3+)
+	const char *glversion = (const char *)glGetString(GL_VERSION);
+	const bool es = glversion && strncmp(glversion, "OpenGL ES", 9) == 0;
+	const char *vertexSource = es ?
 		"#version 320 es\n"
 		"layout(location = 0) in vec2 aPos;\n"
 		"layout(location = 1) in float aValue;\n"
 		"flat out float vValue;\n"
+		"void main() { gl_Position = vec4(aPos, 0.0, 1.0); vValue = aValue; }\n" :
+		"#version 330 core\n"
+		"layout(location = 0) in vec2 aPos;\n"
+		"layout(location = 1) in float aValue;\n"
+		"flat out float vValue;\n"
 		"void main() { gl_Position = vec4(aPos, 0.0, 1.0); vValue = aValue; }\n";
-	static const char *fragmentSource =
+	const char *fragmentSource = es ?
 		"#version 320 es\n"
 		"precision highp float;\n"
+		"flat in float vValue;\n"
+		"layout(location = 0) out vec4 fragColor;\n"
+		"void main() { fragColor = vec4(vValue / 255.0, 0.0, 0.0, 1.0); }\n" :
+		"#version 330 core\n"
 		"flat in float vValue;\n"
 		"layout(location = 0) out vec4 fragColor;\n"
 		"void main() { fragColor = vec4(vValue / 255.0, 0.0, 0.0, 1.0); }\n";

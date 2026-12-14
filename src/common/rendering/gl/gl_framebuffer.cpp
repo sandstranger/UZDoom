@@ -61,6 +61,7 @@
 #include "bctranscode.h"
 #include "hw_batching.h"
 #include "gl_shader.h"
+#include "hw_shadowmap_texpath.h"
 #ifdef __ANDROID__
 #include <malloc.h>
 #include <unistd.h>
@@ -161,6 +162,14 @@ CCMD(gl_rstbgstats) {
 
 namespace OpenGLRenderer
 {
+	// Dynamic light shadow maps without storage buffers (hw_shadowmap_texpath.h): OpenGL ES 3.2, desktop GL without
+	// GL 4.3 storage buffers, or gl_shadowmap_textures.
+CVAR(Bool, gl_shadowmap_textures, false, CVAR_ARCHIVE | CVAR_GLOBALCONFIG | CVAR_NOINITCALL)
+
+	static HWShadowMapTexPath shadowTexPath;
+	static FShaderProgram *shadowTexShader = nullptr;
+	static GLint shadowTexQualityLoc = -1, shadowTexNodesLoc = -1;
+
 	FGLRenderer *GLRenderer;
 
 // @Cockatrice - Background Loader Stuff ===========================================
@@ -951,6 +960,9 @@ OpenGLFrameBuffer::~OpenGLFrameBuffer()
 	if (mLights != nullptr) delete mLights;
 	if (mBones != nullptr) delete mBones;
 	mShadowMap.Reset();
+	shadowTexPath.Destroy();
+	delete shadowTexShader;
+	shadowTexShader = nullptr;
 
 	if (GLRenderer)
 	{
@@ -1745,8 +1757,100 @@ void OpenGLFrameBuffer::SetSceneRenderTarget(bool useSSAO)
 	GLRenderer->mBuffers->BindSceneFB(useSSAO);
 }
 
+bool OpenGLFrameBuffer::ShadowMapTextures()
+{
+	return gl.esversion != 0 || gl_shadowmap_textures || !allowSSBO() || !(gl.flags & RFL_SHADER_STORAGE_BUFFER);
+}
+
+int OpenGLFrameBuffer::ShadowMapUnit()
+{
+	return gl.esversion != 0 ? 15 : 16;	// OpenGL ES guarantees 16 units: 0-14 hold the material's layers
+}
+
+bool OpenGLFrameBuffer::ShadowMapsSupported()
+{
+	return true;	// storage buffers or textures
+}
+
+void OpenGLFrameBuffer::UpdateShadowMapTextures()
+{
+	mShadowMap.SetStorageBuffers(false);
+	mShadowMap.SetRows(HWShadowMapTexPath::ROWS);
+
+	// the rows are picked on the CPU; GL work (and the state guard's queries) only in a frame that changes something
+	const bool fresh = shadowTexPath.shadowTex == 0 || shadowTexPath.width != gl_shadowmap_quality;
+	if (fresh) mShadowMap.InvalidateRows();
+	if (mShadowMap.PerformUpdate())
+	{
+		const bool treeUpload = mShadowMap.TreeChanged() || shadowTexPath.nodesTex == 0;
+		auto &dirty = mShadowMap.DirtyRows();
+		if (fresh || treeUpload || dirty.Size() > 0)
+		{
+			FGLDebug::PushGroup("ShadowMap");
+			FGLPostProcessState savedState;
+			savedState.SaveTextureBindings(3);
+			if (fresh) shadowTexPath.Prepare(gl_shadowmap_quality);
+			if (treeUpload) shadowTexPath.UploadTree(mShadowMap.Tree());
+			if (dirty.Size() > 0)
+			{
+				shadowTexPath.UploadLights(mShadowMap.LightData());
+				if (!shadowTexShader)
+				{
+					shadowTexShader = new FShaderProgram();
+					shadowTexShader->Compile(FShaderProgram::Vertex, "shaders/pp/screenquad.vp", "", 330);
+					shadowTexShader->Compile(FShaderProgram::Fragment, "shaders/pp/shadowmap_tex.fp", "", 330);
+					shadowTexShader->Link("shaders/glsl/shadowmap_tex");
+					GLuint program = shadowTexShader->Handle();
+					glUseProgram(program);
+					glUniform1i(glGetUniformLocation(program, "NodesTex"), 0);
+					glUniform1i(glGetUniformLocation(program, "LinesTex"), 1);
+					glUniform1i(glGetUniformLocation(program, "LightsTex"), 2);
+					shadowTexQualityLoc = glGetUniformLocation(program, "ShadowmapQuality");
+					shadowTexNodesLoc = glGetUniformLocation(program, "NodesCount");
+				}
+				shadowTexShader->Bind();
+				glUniform1f(shadowTexQualityLoc, (float)gl_shadowmap_quality);
+				glUniform1i(shadowTexNodesLoc, shadowTexPath.nodesCount);
+				glActiveTexture(GL_TEXTURE0);
+				glBindTexture(GL_TEXTURE_2D, shadowTexPath.nodesTex);
+				glActiveTexture(GL_TEXTURE1);
+				glBindTexture(GL_TEXTURE_2D, shadowTexPath.linesTex);
+				glActiveTexture(GL_TEXTURE2);
+				glBindTexture(GL_TEXTURE_2D, shadowTexPath.lightsTex);
+				glActiveTexture(GL_TEXTURE0);
+
+				shadowTexPath.DrawRows(dirty, dirty.Size() == (unsigned)IShadowMap::LightsShadowmapped, [] { GLRenderer->RenderScreenQuad(); });
+
+				const auto& viewport = screen->mScreenViewport;
+				glViewport(viewport.left, viewport.top, viewport.width, viewport.height);
+			}
+			FGLDebug::PopGroup();
+		}
+		mShadowMap.FinishUpdate();
+	}
+	glActiveTexture(GL_TEXTURE0 + ShadowMapUnit());
+	glBindTexture(GL_TEXTURE_2D, shadowTexPath.shadowTex);
+	glActiveTexture(GL_TEXTURE0);
+}
+
 void OpenGLFrameBuffer::UpdateShadowMap()
 {
+	// desktop GL can switch between the paths (gl_shadowmap_textures): neither knows what the other traced and uploaded
+	static int lastPath = -1;
+	const int path = ShadowMapTextures() ? 1 : 0;
+	if (path != lastPath)
+	{
+		mShadowMap.InvalidateRows();
+		mShadowMap.InvalidateTree();
+		lastPath = path;
+	}
+	if (path)
+	{
+		UpdateShadowMapTextures();
+		return;
+	}
+	mShadowMap.SetStorageBuffers(true);
+	mShadowMap.SetRows(1024);
 	if (mShadowMap.PerformUpdate())
 	{
 		FGLDebug::PushGroup("ShadowMap");
@@ -1838,10 +1942,12 @@ TArray<uint8_t> OpenGLFrameBuffer::GetScreenshotBuffer(int &pitch, ESSType &colo
 
 	// Grab what is in the back buffer.
 	// We cannot rely on SCREENWIDTH/HEIGHT here because the output may have been scaled.
+	// OpenGL ES reads GL_RGBA/GL_UNSIGNED_BYTE only (GL_RGB is an error there and left the buffer as it was)
+	const int bpp = gl.esversion != 0 ? 4 : 3;
 	TArray<uint8_t> pixels;
-	pixels.Resize(viewport.width * viewport.height * 3);
+	pixels.Resize(viewport.width * viewport.height * bpp);
 	glPixelStorei(GL_PACK_ALIGNMENT, 1);
-	glReadPixels(viewport.left, viewport.top, viewport.width, viewport.height, GL_RGB, GL_UNSIGNED_BYTE, &pixels[0]);
+	glReadPixels(viewport.left, viewport.top, viewport.width, viewport.height, bpp == 4 ? GL_RGBA : GL_RGB, GL_UNSIGNED_BYTE, &pixels[0]);
 	glPixelStorei(GL_PACK_ALIGNMENT, 4);
 
 	// Copy to screenshot buffer:
@@ -1860,7 +1966,7 @@ TArray<uint8_t> OpenGLFrameBuffer::GetScreenshotBuffer(int &pitch, ESSType &colo
 			float v = (y + 0.5f) * rcpHeight;
 			int sx = u * viewport.width;
 			int sy = v * viewport.height;
-			int sindex = (sx + sy * viewport.width) * 3;
+			int sindex = (sx + sy * viewport.width) * bpp;
 			int dindex = (x + (h - y - 1) * w) * 3;
 			ScreenshotBuffer[dindex] = pixels[sindex];
 			ScreenshotBuffer[dindex + 1] = pixels[sindex + 1];

@@ -194,6 +194,10 @@ public:
 	void NextEye(int eyecount) override;
 	void SetSceneRenderTarget(bool useSSAO) override;
 	void UpdateShadowMap() override;
+	bool ShadowMapsSupported() override;
+	bool ShadowMapTextures();	// the texture path of the shadow maps (hw_shadowmap_texpath.h), not storage buffers
+	int ShadowMapUnit();
+	void UpdateShadowMapTextures();
 	void WaitForCommands(bool finish) override;
 	void SetSaveBuffers(bool yes) override;
 	void CopyScreenToBuffer(int width, int height, uint8_t* buffer) override;

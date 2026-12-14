@@ -46,6 +46,9 @@ vec3 lightContribution(int i, vec3 normal)
 	{
 		attenuation *= clamp(dotprod, 0.0, 1.0);
 	}
+	if (attenuation <= 0.0)
+		return vec3(0.0);	// no shadow map lookups where the light does not reach
+	attenuation *= shadowAttenuation(lightpos, lightcolor.a);
 	return lightcolor.rgb * attenuation;
 }
 

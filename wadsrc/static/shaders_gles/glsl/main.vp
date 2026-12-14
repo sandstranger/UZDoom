@@ -62,7 +62,11 @@ varying vec3 glowdist;
 varying mediump vec3 gradientdist;	// only .z (0..1) is read
 #endif
 #if VARYING_NORMAL
+#ifdef SUPPORTS_SHADOWMAPS
+varying highp vec4 vWorldNormal;	// the shadow map's plane projections need it exact
+#else
 varying mediump vec4 vWorldNormal;
+#endif
 #endif
 #ifdef USER_SHADER
 varying mediump vec4 vEyeNormal;	// no built-in shader reads it

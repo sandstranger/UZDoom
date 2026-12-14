@@ -255,7 +255,7 @@ bool FGLRenderState::ApplyShader()
 		activeShader->cur->muViewHeight.Set(mHwUniforms->mViewHeight);
 		activeShader->cur->muClipHeight.Set(mHwUniforms->mClipHeight);
 		activeShader->cur->muClipHeightDirection.Set(mHwUniforms->mClipHeightDirection);
-		//activeShader->cur->muShadowmapFilter.Set(mHwUniforms->mShadowmapFilter);
+		if (gles.shadowMaps) activeShader->cur->muShadowmapFilter.Set(mHwUniforms->mShadowmapFilter);	// the shadow maps' PCF taps
 		activeShader->cur->muThickFogDistance.Set(mHwUniforms->mThickFogDistance);
 		activeShader->cur->muThickFogMultiplier.Set(mHwUniforms->mThickFogMultiplier);
 	}

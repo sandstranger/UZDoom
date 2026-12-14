@@ -23,6 +23,7 @@
 #include "cmdlib.h"
 #include "md5.h"
 #include "gl_shader.h"
+#include "gl_framebuffer.h"
 #include "hw_shaderpatcher.h"
 #include "shaderuniforms.h"
 #include "hw_viewpointuniforms.h"
@@ -723,16 +724,20 @@ bool FShader::Load(const char * name, const char * vert_prog_lump, const char * 
 		pre_placeholder << "precision highp int;\nprecision highp float;\nprecision highp sampler2D;\nprecision highp sampler2DArray;\nprecision highp samplerCube;\nprecision highp sampler3D;\n";
 	}
 
+	// the dynamic lights' shadow maps (their texture path, OpenGLFrameBuffer::UpdateShadowMapTextures)
+	pre_placeholder << "#define SUPPORTS_SHADOWMAPS\n";
+
 	bool lightbuffertype = screen->mLights->GetBufferType();
 	if (!lightbuffertype)
 		pre_placeholder.AppendFormat("#define NO_CLIPDISTANCE_SUPPORT\n#define NUM_UBO_LIGHTS %d\n#define NUM_UBO_BONES %d\n", screen->mLights->GetBlockSize(), screen->mBones->GetBlockSize());
 	else
 		pre_placeholder << "#define NO_CLIPDISTANCE_SUPPORT\n#define SHADER_STORAGE_LIGHTS\n#define SHADER_STORAGE_BONES\n";
 #else    
+	// shadow maps from storage buffers (GL 4.3) or textures (OpenGLFrameBuffer::UpdateShadowMapTextures)
 	if ((gl.flags & RFL_SHADER_STORAGE_BUFFER) && screen->allowSSBO())
 		pre_placeholder << "#version 430 core\n#define SUPPORTS_SHADOWMAPS\n";
 	else
-		pre_placeholder << "#version 330 core\n";
+		pre_placeholder << "#version 330 core\n#define SUPPORTS_SHADOWMAPS\n";
 
 	bool lightbuffertype = screen->mLights->GetBufferType();
 	if (!lightbuffertype)
@@ -1111,7 +1116,7 @@ bool FShader::Load(const char * name, const char * vert_prog_lump, const char * 
 	}
 
 	int shadowmapindex = glGetUniformLocation(hShader, "ShadowMap");
-	if (shadowmapindex != -1) glUniform1i(shadowmapindex, 16);
+	if (shadowmapindex != -1) glUniform1i(shadowmapindex, static_cast<OpenGLFrameBuffer *>(screen)->ShadowMapUnit());
 
 	int lightmapindex = glGetUniformLocation(hShader, "LightMap");
 	if (lightmapindex != -1) glUniform1i(lightmapindex, 17);

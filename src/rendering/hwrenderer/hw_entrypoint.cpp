@@ -41,6 +41,7 @@
 #include "hwrenderer/scene/hw_clipper.h"
 #include "hwrenderer/scene/hw_portal.h"
 #include "hw_vrmodes.h"
+#include "hwrenderer/scene/hw_culling.h"
 
 EXTERN_CVAR(Bool, cl_capfps)
 extern bool NoInterpolateView;
@@ -58,33 +59,34 @@ void CleanSWDrawer()
 #include "a_lightgroup.h"
 
 
-void CollectLights(FLevelLocals* Level, double ticFrac = 1.0)
+// The lights that get a row of the shadow map: those whose sphere is in the main view's frustum (when there is one),
+// the nearest first (IShadowMap::EndLights). The others light without shadows (row index 1024).
+void CollectLights(FLevelLocals* Level, double ticFrac, const HWFrustum *frustum, const DVector3 &viewpos)
 {
 	IShadowMap* sm = &screen->mShadowMap;
-	int lightindex = 0;
+	static TArray<FDynamicLight *> candidates;
+	candidates.Clear();
+	sm->BeginLights();
 
-	// Todo: this should go through the blockmap in a spiral pattern around the player so that closer lights are preferred.
 	for (auto light = Level->lights; light; light = light->next)
 	{
 		IShadowMap::LightsProcessed++;
-		if (light->IsShadowMapped() && light->IsActive() && lightindex < 1024)
-		{
-			IShadowMap::LightsShadowmapped++;
-
-			light->mShadowmapIndex = lightindex;
-			sm->SetLight(lightindex, (float)light->iX(ticFrac), (float)light->iY(ticFrac), (float)light->iZ(ticFrac), light->GetRadius());
-			lightindex++;
-		}
-		else
-		{
-			light->mShadowmapIndex = 1024;
-		}
-
+		light->mShadowmapIndex = 1024;
+		if (!light->IsShadowMapped() || !light->IsActive()) continue;
+		float radius = light->GetRadius();
+		if (radius <= 0.f) continue;
+		DVector3 pos(light->iX(ticFrac), light->iY(ticFrac), light->iZ(ticFrac));
+		// (64: room for the eyes' shift in stereo modes)
+		if (frustum && !frustum->SphereVisible((float)pos.X, (float)pos.Y, (float)pos.Z, radius + 64.f)) continue;
+		candidates.Push(light);
+		sm->AddLightCandidate(light, (float)pos.X, (float)pos.Y, (float)pos.Z, radius, (float)(pos - viewpos).LengthSquared());
 	}
 
-	for (; lightindex < 1024; lightindex++)
+	sm->EndLights();
+	for (unsigned i = 0; i < candidates.Size(); i++)
 	{
-		sm->SetLight(lightindex, 0, 0, 0, 0);
+		int row = sm->CandidateRow(i);
+		if (row >= 0) candidates[i]->mShadowmapIndex = row;
 	}
 }
 
@@ -101,11 +103,30 @@ sector_t* RenderViewpoint(FRenderViewpoint& mainvp, AActor* camera, IntRect* bou
 
 	R_SetupFrame(mainvp, r_viewwindow, camera);
 
-	if (mainview && (toscreen || isSavePic) && !(camera->Level->flags3 & LEVEL3_NOSHADOWMAP) && camera->Level->HasDynamicLights && gl_light_shadowmap && screen->allowSSBO() && (screen->hwcaps & RFL_SHADER_STORAGE_BUFFER))
+	if (mainview && (toscreen || isSavePic) && !(camera->Level->flags3 & LEVEL3_NOSHADOWMAP) && camera->Level->HasDynamicLights && gl_light_shadowmap && screen->ShadowMapsSupported())
 	{
+		// the main view's frustum, as the eyes' scenes will have it (HWDrawInfo::SetupView): only the lights it sees
+		// get shadows
+		HWFrustum frustum;
+		bool iso_ortho = (camera->ViewPos != NULL) && (camera->ViewPos->Flags & VPSF_ORTHOGRAPHIC);
+		if (!iso_ortho)
+		{
+			FRenderViewpoint vp = mainvp;
+			vp.SetViewAngle(r_viewwindow);
+			float ps = camera->Level->info->pixelstretch;
+			VSMatrix view;
+			view.loadIdentity();
+			view.rotate(vp.HWAngles.Roll.Degrees(), 0.0f, 0.0f, 1.0f);
+			view.rotate(vp.HWAngles.Pitch.Degrees(), 1.0f, 0.0f, 0.0f);
+			view.rotate(vp.HWAngles.Yaw.Degrees(), 0.0f, 1.0f, 0.0f);
+			view.translate((float)vp.Pos.X, (float)-vp.Pos.Z * ps, (float)-vp.Pos.Y);
+			view.scale(-1.0f, ps, 1.0f);
+			frustum.Setup(VRMode::GetVRMode(mainview && toscreen)->mEyes[0].GetProjection(fov, ratio, fovratio, false), view);
+		}
+		DVector3 viewpos = mainvp.Pos;
 		screen->SetAABBTree(camera->Level->aabbTree);
-		screen->mShadowMap.SetCollectLights([=] {
-			CollectLights(camera->Level, mainvp.TicFrac);
+		screen->mShadowMap.SetCollectLights([=] {	// (the frustum is the closure's copy)
+			CollectLights(camera->Level, mainvp.TicFrac, frustum.valid ? &frustum : nullptr, viewpos);
 		});
 		screen->UpdateShadowMap();
 	}

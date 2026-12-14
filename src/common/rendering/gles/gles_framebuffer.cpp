@@ -51,6 +51,7 @@
 #include "hw_batching.h"
 #include "hw_programcache.h"
 #include "selaco.h"
+#include "hw_shadowmap_texpath.h"
 
 EXTERN_CVAR (Bool, vid_vsync)
 EXTERN_CVAR(Int, gl_tonemap)
@@ -64,6 +65,11 @@ extern bool vid_hdr_active;
 namespace OpenGLESRenderer
 {
 	FGLRenderer *GLRenderer;
+
+	// the dynamic lights' shadow maps (hw_shadowmap_texpath.h)
+	static HWShadowMapTexPath shadowTexPath;
+	static FShaderProgram *shadowTexShader = nullptr;
+	static GLint shadowTexQualityLoc = -1, shadowTexNodesLoc = -1;
 
 //==========================================================================
 //
@@ -96,6 +102,9 @@ OpenGLFrameBuffer::~OpenGLFrameBuffer()
 	if (mLights != nullptr) delete mLights;
 	if (mBones != nullptr) delete mBones;
 	mShadowMap.Reset();
+	shadowTexPath.Destroy();
+	delete shadowTexShader;
+	shadowTexShader = nullptr;
 
 	if (GLRenderer)
 	{
@@ -488,6 +497,86 @@ void OpenGLFrameBuffer::SetSaveBuffers(bool yes)
 //
 //
 //===========================================================================
+
+bool OpenGLFrameBuffer::ShadowMapsSupported()
+{
+	return gles.shadowMaps && (!shadowTexShader || !shadowTexShader->Failed());
+}
+
+//==========================================================================
+//
+// The dynamic lights' shadow maps: the lights in view that changed are traced into their rows of an R32F texture
+// (hw_shadowmap_texpath.h, shaders/pp/shadowmap_tex.fp), sampled by the material shaders' light functions
+//
+//==========================================================================
+
+void OpenGLFrameBuffer::UpdateShadowMap()
+{
+	mShadowMap.SetStorageBuffers(false);
+	mShadowMap.SetRows(HWShadowMapTexPath::ROWS);
+
+	// the rows are picked on the CPU; GL work (and the state guard's queries) only in a frame that changes something
+	const bool fresh = shadowTexPath.shadowTex == 0 || shadowTexPath.width != gl_shadowmap_quality;
+	if (fresh) mShadowMap.InvalidateRows();
+	if (mShadowMap.PerformUpdate())
+	{
+		const bool treeUpload = mShadowMap.TreeChanged() || shadowTexPath.nodesTex == 0;
+		auto &dirty = mShadowMap.DirtyRows();
+		if (fresh || treeUpload || dirty.Size() > 0)
+		{
+			FGLPostProcessState savedState;
+			savedState.SaveTextureBindings(3);
+			if (fresh) shadowTexPath.Prepare(gl_shadowmap_quality);
+			if (treeUpload) shadowTexPath.UploadTree(mShadowMap.Tree());
+			if (dirty.Size() > 0)
+			{
+				shadowTexPath.UploadLights(mShadowMap.LightData());
+				if (!shadowTexShader)
+				{
+					// desktop GLSL like the post-process effects (converted to GLSL ES 3.20)
+					shadowTexShader = new FShaderProgram();
+					shadowTexShader->SetDesktopGLSL(true);
+					shadowTexShader->Compile(FShaderProgram::Vertex, "shaders/pp/screenquad.vp", "", 330);
+					shadowTexShader->Compile(FShaderProgram::Fragment, "shaders/pp/shadowmap_tex.fp", "", 330);
+					shadowTexShader->Link("shaders/glsl/shadowmap_tex");
+					if (!shadowTexShader->Failed())
+					{
+						GLuint program = shadowTexShader->Handle();
+						glUseProgram(program);
+						glUniform1i(glGetUniformLocation(program, "NodesTex"), 0);
+						glUniform1i(glGetUniformLocation(program, "LinesTex"), 1);
+						glUniform1i(glGetUniformLocation(program, "LightsTex"), 2);
+						shadowTexQualityLoc = glGetUniformLocation(program, "ShadowmapQuality");
+						shadowTexNodesLoc = glGetUniformLocation(program, "NodesCount");
+					}
+					else Printf(TEXTCOLOR_RED "The shadow map shader failed: dynamic lights cast no shadows\n");
+				}
+				if (!shadowTexShader->Failed())
+				{
+					shadowTexShader->Bind();
+					glUniform1f(shadowTexQualityLoc, (float)gl_shadowmap_quality);
+					glUniform1i(shadowTexNodesLoc, shadowTexPath.nodesCount);
+					glActiveTexture(GL_TEXTURE0);
+					glBindTexture(GL_TEXTURE_2D, shadowTexPath.nodesTex);
+					glActiveTexture(GL_TEXTURE1);
+					glBindTexture(GL_TEXTURE_2D, shadowTexPath.linesTex);
+					glActiveTexture(GL_TEXTURE2);
+					glBindTexture(GL_TEXTURE_2D, shadowTexPath.lightsTex);
+					glActiveTexture(GL_TEXTURE0);
+
+					shadowTexPath.DrawRows(dirty, dirty.Size() == (unsigned)IShadowMap::LightsShadowmapped, [] { GLRenderer->RenderScreenQuad(); });
+
+					const auto& viewport = screen->mScreenViewport;
+					glViewport(viewport.left, viewport.top, viewport.width, viewport.height);
+				}
+			}
+		}
+		mShadowMap.FinishUpdate();
+	}
+	glActiveTexture(GL_TEXTURE0 + gles.shadowmapUnit);
+	glBindTexture(GL_TEXTURE_2D, shadowTexPath.shadowTex);
+	glActiveTexture(GL_TEXTURE0);
+}
 
 void OpenGLFrameBuffer::BeginFrame()
 {

@@ -388,6 +388,8 @@ namespace OpenGLESRenderer
 			gles.lightmapUnitCount = gles.lightmapArrays ? 1 : 4;
 			gles.lightmapUnit = units - gles.lightmapUnitCount;
 			if (gles.lightmapUnit < 1) gles.lightmapUnit = 1;
+			gles.shadowmapUnit = gles.lightmapUnit - 1;
+			gles.shadowMaps = core3 && gles.lightmapArrays && gles.shadowmapUnit >= 12;
 		}
 		// The shader cache (program binaries): GLES 3.0 core, or on the GLES 2.0 path GL_OES_get_program_binary - the
 		// same calls and enums with an OES suffix. Its entry points take the place of the core ones there (which are

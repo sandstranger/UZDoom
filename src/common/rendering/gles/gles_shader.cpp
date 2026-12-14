@@ -817,7 +817,7 @@ bool FShader::Load(const char * name, const char * vert_prog_lump_, const char *
 	}
 
 	int shadowmapindex = glGetUniformLocation(shaderData->hShader, "ShadowMap");
-	if (shadowmapindex >= 0) glUniform1i(shadowmapindex, 16);
+	if (shadowmapindex >= 0) glUniform1i(shadowmapindex, gles.shadowMaps ? gles.shadowmapUnit : 16);
 
 	// Selaco's master lightmaps
 	int lightmapindex = glGetUniformLocation(shaderData->hShader, "LightMap");
@@ -912,6 +912,9 @@ static FString VariantConfig(const ShaderFlavourData &flavour)
 			(flavour.instancing == 3 ? "#define INSTANCED_WALLS\n" : "")));
 	if (flavour.lightmaps)
 		variantConfig << "#define LIGHTMAPS\n" << (gles.lightmapArrays ? "#define LIGHTMAP_ARRAY\n" : "");
+	// the dynamic lights' shadow maps (OpenGLFrameBuffer::UpdateShadowMap)
+	if (gles.shadowMaps)
+		variantConfig << "#define SUPPORTS_SHADOWMAPS\n";
 	return variantConfig;
 }
 

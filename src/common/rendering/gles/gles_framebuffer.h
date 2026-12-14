@@ -69,6 +69,8 @@ public:
 	void PrecacheMaterial(FMaterial *mat, int translation) override;
 	bool UploadsBySource(FTexture *tex, int translation, int scaleflags, bool noMips) override;
 	void BeginFrame() override;
+	bool ShadowMapsSupported() override;
+	void UpdateShadowMap() override;
 	void SetViewportRects(IntRect *bounds) override;
 	void BlurScene(float amount, bool force = false) override;
 	void UpdatePalette() override;

@@ -1084,23 +1084,33 @@ bool FGLRenderState::DrawInstancedBatch(FDrawBatch &batch)
 	glVertexAttribIPointer(VATTR_INSTANCE_COLORS, 4, GL_UNSIGNED_INT, stride, (void *)(intptr_t)(offset + offsetof(FInstanceGPU, objectColor)));
 	glVertexAttribDivisor(VATTR_INSTANCE_COLORS, 1);
 
-	GLBuffer::FlushPendingWrites();
-	drawcalls.Clock();
-	if (batch.kind == BK_Quad || batch.kind == BK_Wall)
+	bool drawn = true;
+	if (batch.kind == BK_Draws)
 	{
-		// The reserved quad of the flat vertex buffer supplies the corner index in aPosition.x.
-		glDrawArraysInstanced(GL_TRIANGLE_STRIP, FFlatVertexBuffer::QUAD_INDEX, 4, count);
-	}
-	else if (batch.key.indexed)
-	{
-		glDrawElementsInstanced(dt2gl[batch.key.drawType], batch.key.count, GL_UNSIGNED_INT, (void *)(intptr_t)(batch.key.first * sizeof(uint32_t)), count);
+		// each item a command of its own geometry, its base instance its instance (desktop GL 4.3)
+		drawn = DrawMultiCommands(batch, true);
+		if (drawn) batchStats.instancedDraws++;
 	}
 	else
 	{
-		glDrawArraysInstanced(dt2gl[batch.key.drawType], batch.key.first, batch.key.count, count);
+		GLBuffer::FlushPendingWrites();
+		drawcalls.Clock();
+		if (batch.kind == BK_Quad || batch.kind == BK_Wall)
+		{
+			// The reserved quad of the flat vertex buffer supplies the corner index in aPosition.x.
+			glDrawArraysInstanced(GL_TRIANGLE_STRIP, FFlatVertexBuffer::QUAD_INDEX, 4, count);
+		}
+		else if (batch.key.indexed)
+		{
+			glDrawElementsInstanced(dt2gl[batch.key.drawType], batch.key.count, GL_UNSIGNED_INT, (void *)(intptr_t)(batch.key.first * sizeof(uint32_t)), count);
+		}
+		else
+		{
+			glDrawArraysInstanced(dt2gl[batch.key.drawType], batch.key.first, batch.key.count, count);
+		}
+		drawcalls.Unclock();
+		batchStats.instancedDraws++;
 	}
-	drawcalls.Unclock();
-	batchStats.instancedDraws++;
 
 	// Leave no divisor or enabled instance array behind for the regular draws.
 	static const GLuint locs[] = { VATTR_INSTANCE0, VATTR_INSTANCE0 + 1, VATTR_INSTANCE0 + 2, VATTR_INSTANCE0 + 3, VATTR_COLOR,
@@ -1111,7 +1121,7 @@ bool FGLRenderState::DrawInstancedBatch(FDrawBatch &batch)
 		glDisableVertexAttribArray(loc);
 	}
 	mCurrentVertexBuffer = nullptr;	// re-establish the per-vertex layout with the next draw
-	return true;
+	return drawn;
 }
 
 bool FGLRenderState::DrawMergedBatch(FDrawBatch &batch)

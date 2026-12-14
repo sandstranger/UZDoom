@@ -15,6 +15,9 @@
 **
 */
 
+#include <algorithm>
+#include <string.h>
+#include <unordered_map>
 #include "hw_shadowmap.h"
 #include "hw_cvars.h"
 #include "hw_dynlightdata.h"
@@ -109,8 +112,10 @@ bool IShadowMap::PerformUpdate()
 
 void IShadowMap::UploadLights()
 {
-	mLights.Resize(1024 * 4);
+	mLights.Resize(mRows * 4);
 	CollectLights();
+
+	if (!mStorageBuffers) return;	// the backend uploads the dirty rows itself
 
 	if (mLightList == nullptr)
 		mLightList = screen->CreateDataBuffer(LIGHTLIST_BINDINGPOINT, true, false);
@@ -121,9 +126,12 @@ void IShadowMap::UploadLights()
 
 void IShadowMap::UploadAABBTree()
 {
+	mTreeChanged = false;
 	if (mNewTree)
 	{
 		mNewTree = false;
+		mTreeChanged = true;
+		if (!mStorageBuffers) return;
 
 		if (!mNodesBuffer)
 			mNodesBuffer = screen->CreateDataBuffer(LIGHTNODES_BINDINGPOINT, true, false);
@@ -135,9 +143,96 @@ void IShadowMap::UploadAABBTree()
 	}
 	else if (mAABBTree->Update())
 	{
+		// polyobject lines moved
+		mTreeChanged = true;
+		if (!mStorageBuffers) return;
 		mNodesBuffer->SetSubData(mAABBTree->DynamicNodesOffset(), mAABBTree->DynamicNodesSize(), mAABBTree->DynamicNodes());
 		mLinesBuffer->SetSubData(mAABBTree->DynamicLinesOffset(), mAABBTree->DynamicLinesSize(), mAABBTree->DynamicLines());
 	}
+}
+
+void IShadowMap::BeginLights()
+{
+	mCandidates.Clear();
+}
+
+int IShadowMap::AddLightCandidate(const void *key, float x, float y, float z, float radius, float priority)
+{
+	mCandidates.Push({ key, x, y, z, radius, priority, -1 });
+	return mCandidates.Size() - 1;
+}
+
+void IShadowMap::EndLights()
+{
+	if (mRowState.Size() != (unsigned)mRows)
+	{
+		mRowState.Clear();
+		mRowState.Resize(mRows);
+	}
+	mLights.Resize(mRows * 4);
+	mDirtyRows.Clear();
+
+	// the nearest lights get the rows
+	mOrder.Resize(mCandidates.Size());
+	for (unsigned i = 0; i < mCandidates.Size(); i++) mOrder[i] = i;
+	if (mCandidates.Size() > (unsigned)mRows)
+	{
+		std::nth_element(mOrder.Data(), mOrder.Data() + mRows, mOrder.Data() + mOrder.Size(),
+			[&](int a, int b) { return mCandidates[a].priority < mCandidates[b].priority; });
+		mOrder.Resize(mRows);
+	}
+
+	// those already in a row keep it, the others take the rows left free
+	std::unordered_map<const void *, int> rowOf;
+	rowOf.reserve(mRows * 2);
+	for (int r = 0; r < mRows; r++) if (mRowState[r].key) rowOf[mRowState[r].key] = r;
+	TArray<uint8_t> used(mRows, true);
+	memset(used.Data(), 0, mRows);
+	for (int i : mOrder)
+	{
+		auto it = rowOf.find(mCandidates[i].key);
+		if (it != rowOf.end())
+		{
+			mCandidates[i].row = it->second;
+			used[it->second] = 1;
+		}
+	}
+	int freeRow = 0;
+	for (int i : mOrder)
+	{
+		if (mCandidates[i].row >= 0) continue;
+		while (used[freeRow]) freeRow++;
+		mCandidates[i].row = freeRow;
+		used[freeRow] = 1;
+		mRowState[freeRow].key = nullptr;	// a new light for this row
+	}
+
+	for (int r = 0; r < mRows; r++)
+	{
+		if (!used[r])
+		{
+			mRowState[r] = {};
+			SetLight(r, 0, 0, 0, 0);
+		}
+	}
+	for (int i : mOrder)
+	{
+		const auto &c = mCandidates[i];
+		auto &row = mRowState[c.row];
+		bool dirty = mTreeChanged || row.key != c.key || row.x != c.x || row.y != c.y || c.radius > row.tracedRadius;
+		if (dirty)
+		{
+			// a moved light is traced with its own radius again, an unmoved one keeps the larger one
+			float radius = (row.key == c.key && row.x == c.x && row.y == c.y) ? std::max(c.radius, row.tracedRadius) : c.radius;
+			row.key = c.key;
+			row.x = c.x;
+			row.y = c.y;
+			row.tracedRadius = radius;
+			mDirtyRows.Push(c.row);
+		}
+		SetLight(c.row, c.x, c.y, c.z, row.tracedRadius);
+	}
+	LightsShadowmapped = mOrder.Size();
 }
 
 void IShadowMap::Reset()

@@ -357,6 +357,26 @@ void gl_LoadExtensions()
 			gl.flags &= ~RFL_SHADER_STORAGE_BUFFER;
 	}
 
+	// Multi draw indirect on desktop GL: core in 4.3 (base instances in 4.2); the same test draw as on OpenGL ES decides
+	gl.multiDrawIndirect = gl.baseInstance = false;
+	gl.pMultiDrawArraysIndirect = gl.pMultiDrawElementsIndirect = nullptr;
+	if (gl_version >= 4.3f && realglversion >= 4.3 && glMultiDrawArraysIndirect && glMultiDrawElementsIndirect)
+	{
+		void *arrays = (void *)glMultiDrawArraysIndirect, *elements = (void *)glMultiDrawElementsIndirect;
+		const char *failure = HW_TestMultiDrawIndirect(arrays, elements, false);
+		gl.multiDrawIndirect = failure == nullptr;
+		const char *baseFailure = "-";
+		if (gl.multiDrawIndirect)
+		{
+			baseFailure = HW_TestMultiDrawIndirect(arrays, elements, true);
+			gl.baseInstance = baseFailure == nullptr;
+			gl.pMultiDrawArraysIndirect = arrays;
+			gl.pMultiDrawElementsIndirect = elements;
+		}
+		Printf("Multi draw indirect (GL 4.3): %s; base instances: %s\n", gl.multiDrawIndirect ? "used" : failure,
+			gl.baseInstance ? "used" : baseFailure);
+	}
+
 
 
 	if (gl_version >= 4.3f || CheckExtension("GL_ARB_invalidate_subdata")) gl.flags |= RFL_INVALIDATE_BUFFER;
