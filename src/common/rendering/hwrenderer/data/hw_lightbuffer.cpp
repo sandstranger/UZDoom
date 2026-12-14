@@ -53,6 +53,7 @@ FLightBuffer::FLightBuffer(int pipelineNbr):
 		mBufferPipeline[n] = screen->CreateDataBuffer(LIGHTBUF_BINDINGPOINT, mBufferType, false);
 		mBufferPipeline[n]->SetData(mByteSize, nullptr, BufferUsageType::Persistent);
 	}
+	mUploadSizes = new uint16_t[mBufferSize];
 
 	Clear();
 }
@@ -60,6 +61,7 @@ FLightBuffer::FLightBuffer(int pipelineNbr):
 FLightBuffer::~FLightBuffer()
 {
 	delete mBuffer;
+	delete[] mUploadSizes;
 }
 
 void FLightBuffer::Clear()
@@ -137,6 +139,7 @@ int FLightBuffer::UploadLights(FDynLightData &data)
 		if (size0) memcpy(&copyptr[4], data.arrays[0].Data(), size0 * ELEMENT_SIZE);
 		if (size1) memcpy(&copyptr[4 + 4*size0], data.arrays[1].Data(), size1 * ELEMENT_SIZE);
 		if (size2) memcpy(&copyptr[4 + 4*(size0 + size1)], data.arrays[2].Data(), size2 * ELEMENT_SIZE);
+		if (mUploadSizes) mUploadSizes[thisindex] = (uint16_t)std::min(totalsize, 65535);
 		return thisindex;
 	}
 	else

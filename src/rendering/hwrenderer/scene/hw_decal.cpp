@@ -105,9 +105,27 @@ void HWDecal::DrawDecal(HWDrawInfo *di, FRenderState &state)
 
 	state.SetNormal(Normal);
 
+	// As an instanced quad (FRenderState::DrawQuad) where the decal is the rectangle of its texture the quad shader
+	// makes of four corners: its strip is LL, UL, LR, UR, the quad's corner c takes u from bit 0 and v from bit 1, so
+	// the corners go UL, UR, LL, LR (the same winding). A decal cut at a slant (other v at its two sides) is drawn
+	// from its own vertices.
+	auto drawDecalQuad = [&]()
+	{
+		const bool rect = dv[1].v == dv[3].v && dv[0].v == dv[2].v && dv[1].u == dv[0].u && dv[3].u == dv[2].u;
+		if (!rect)
+		{
+			state.Draw(DT_TriangleStrip, vertindex, 4);
+			return;
+		}
+		const FVector3 corners[4] = {
+			FVector3(dv[1].x, dv[1].z, dv[1].y), FVector3(dv[3].x, dv[3].z, dv[3].y),
+			FVector3(dv[0].x, dv[0].z, dv[0].y), FVector3(dv[2].x, dv[2].z, dv[2].y) };
+		state.DrawQuad(vertindex, corners, dv[1].u, dv[3].u, dv[1].v, dv[0].v, BC_Decal);
+	};
+
 	if (lightlist == nullptr)
 	{
-		state.Draw(DT_TriangleStrip, vertindex, 4);
+		drawDecalQuad();
 	}
 	else
 	{
@@ -131,7 +149,7 @@ void HWDecal::DrawDecal(HWDrawInfo *di, FRenderState &state)
 				SetFog(state, di->Level, di->lightmode, thisll, rellight, di->isFullbrightScene(), &thiscm, false);
 				SetSplitPlanes(state, lightlist[k].plane, lowplane);
 
-				state.Draw(DT_TriangleStrip, vertindex, 4);
+				drawDecalQuad();
 			}
 			if (low1 <= dv[0].z && low2 <= dv[3].z) break;
 		}
@@ -156,6 +174,8 @@ void HWDrawInfo::DrawDecals(FRenderState &state, TArray<HWDecal *> &decals)
 	state.SetDepthMask(false);
 	state.SetTextureClamp(true);
 	state.SetDepthBias(-1, -128);
+	// blended: only consecutive decals of the same state are one draw (an ordered scope keeps their order)
+	state.BeginBatchScope(BS_Ordered);
 	for (auto gldecal : decals)
 	{
 		if (gldecal->decal->Side != wall)
@@ -173,6 +193,7 @@ void HWDrawInfo::DrawDecals(FRenderState &state, TArray<HWDecal *> &decals)
 		}
 		gldecal->DrawDecal(this, state);
 	}
+	state.EndBatchScope();
 	state.EnableSplit(false);
 	state.ClearDepthBias();
 	state.SetTextureMode(TM_NORMAL);

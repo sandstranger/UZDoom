@@ -63,6 +63,12 @@ struct RenderContext
 	// mapping and colormap read each pixel where they draw it (FGLRenderer::WindowFrameWanted)
 	int framebufferFetch;
 	void *pFramebufferFetchBarrier;	// glFramebufferFetchBarrierEXT
+	// GL_EXT_multi_draw_indirect (GLES 3.1+): listed, its entry points there, and its test draw right (hw_multidrawtest.h,
+	// on ANGLE and native drivers alike); baseInstance: GL_EXT_base_instance listed and the commands' base instances right
+	bool multiDrawIndirect;
+	bool baseInstance;
+	void *pMultiDrawArraysIndirect;		// glMultiDrawArraysIndirectEXT
+	void *pMultiDrawElementsIndirect;	// glMultiDrawElementsIndirectEXT
 	int max_texturesize;
 	char * vendorstring;
 	char * modelstring;

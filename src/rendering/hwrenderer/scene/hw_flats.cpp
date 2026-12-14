@@ -244,7 +244,8 @@ void HWFlat::DrawOtherPlanes(HWDrawInfo *di, FRenderState &state)
 		auto num = node->sub->numlines;
 		flatvertices += num;
 		flatprimitives++;
-		state.Draw(DT_TriangleFan,node->vertexindex, num);
+		// with the other planes of the render hacks: merged, or a multi draw command (its own light list per instance)
+		state.DrawMerged(DT_TriangleFan, node->vertexindex, num, false, BC_Flat);
 		node = node->next;
 	}
 }

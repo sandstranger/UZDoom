@@ -98,9 +98,12 @@ class FGLRenderState final : public FRenderState
 	bool mStreamFrameUsable = true;			// this frame's region is free (its fence signalled)
 	bool PersistentStreamsAvailable();
 	size_t UploadPersistentStream(StreamBuffer &buf, unsigned int target, size_t regionSize, const void *data, size_t bytes);
-	StreamBuffer mInstanceStream, mIndexStream;
+	StreamBuffer mInstanceStream, mIndexStream, mIndirectStream;
+	TArray<uint8_t> mCommandBytes;		// a multi draw's indirect commands (DrawMultiCommands)
+	// the batch's items as glMultiDraw*IndirectEXT commands (instanced: each its own base instance), in their order
+	bool DrawMultiCommands(FDrawBatch &batch, bool instanced);
 	int mBatchCaps = -1;			// bit 0: merged draws, bit 1: instancing; -1 = not probed yet
-	int mInstancedVariant = 0;		// 1 quads, 2 models, 3 walls: selects the shader flavour in ApplyShader
+	int mInstancedVariant = 0;		// 1 quads, 2 models, 3 walls, 4 multi draws: selects the shader flavour in ApplyShader
 	TArray<uint32_t> mMergedIndices;
 	size_t UploadStream(StreamBuffer &buf, unsigned int target, size_t maxCapacity, size_t regionSize, const void *data, size_t bytes, unsigned int &bufferId);
 	void FlushForImmediate()

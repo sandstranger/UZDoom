@@ -19,6 +19,7 @@
 #include "tarray.h"
 #include "v_video.h"
 #include "printf.h"
+#include "hw_multidrawtest.h"
 
 CVAR(Bool, gles_use_mapped_buffer, false, 0);
 CVAR(Bool, gles_force_glsl_v100, false, 0);
@@ -406,6 +407,33 @@ namespace OpenGLESRenderer
 					_ptrc_glProgramBinary = nullptr, _ptrc_glGetProgramBinary = nullptr;
 			}
 			Printf("GLES 2.0 shader cache: %s\n", gles.programBinaryOES ? "GL_OES_get_program_binary" : "not available");
+		}
+
+		// Multi draw indirect: the merged walls and flats as one call (FGLRenderState::DrawMultiCommands). Listed in the
+		// context's extensions, entry points handed out, and a test draw that came out right - native drivers and ANGLE
+		// (which emulates the commands without the Vulkan features) alike; base instances on top of it the same way.
+		gles.multiDrawIndirect = gles.baseInstance = false;
+		gles.pMultiDrawArraysIndirect = gles.pMultiDrawElementsIndirect = nullptr;
+		if (es3 && gles.esVersion >= 310 && CheckExtension("GL_EXT_multi_draw_indirect"))
+		{
+			gles.pMultiDrawArraysIndirect = GetProc("glMultiDrawArraysIndirectEXT");
+			gles.pMultiDrawElementsIndirect = GetProc("glMultiDrawElementsIndirectEXT");
+			const char *failure = HW_TestMultiDrawIndirect(gles.pMultiDrawArraysIndirect, gles.pMultiDrawElementsIndirect, false);
+			gles.multiDrawIndirect = failure == nullptr;
+			const char *baseFailure = "GL_EXT_base_instance not listed";
+			if (gles.multiDrawIndirect && CheckExtension("GL_EXT_base_instance"))
+			{
+				baseFailure = HW_TestMultiDrawIndirect(gles.pMultiDrawArraysIndirect, gles.pMultiDrawElementsIndirect, true);
+				gles.baseInstance = baseFailure == nullptr;
+			}
+			if (!gles.multiDrawIndirect)
+				gles.pMultiDrawArraysIndirect = gles.pMultiDrawElementsIndirect = nullptr;
+			Printf("GL_EXT_multi_draw_indirect: %s; base instances: %s\n", gles.multiDrawIndirect ? "used" : failure,
+				gles.baseInstance ? "used" : (gles.multiDrawIndirect ? baseFailure : "-"));
+		}
+		else if (es3)
+		{
+			Printf("GL_EXT_multi_draw_indirect: not listed\n");
 		}
 
 		gles.invalidateFramebuffer = es3 && glInvalidateFramebuffer;

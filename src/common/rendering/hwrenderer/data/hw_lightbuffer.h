@@ -41,6 +41,8 @@ class FLightBuffer
 	unsigned int mBufferSize;
 	unsigned int mByteSize;
 	unsigned int mMaxUploadSize;
+	uint16_t *mUploadSizes = nullptr;	// the size (vec4s) of the upload that starts at each index, for this frame's
+										// instanced draws (FRenderState: their light block window); CPU side, never read back from GPU memory
 
 	void CheckSize();
 
@@ -53,6 +55,10 @@ public:
 	void Map();
 	void Unmap();
 	unsigned int GetBlockSize() const { return mBlockSize; }
+	unsigned int GetBlockAlign() const { return mBlockAlign; }
+	unsigned int GetBufferElements() const { return mBufferSize; }
+	// the vec4s of the light list UploadLights returned the index of (this frame)
+	int GetUploadSize(int index) const { return (mUploadSizes && index >= 0 && unsigned(index) < mBufferSize) ? mUploadSizes[index] : 0; }
 	bool GetBufferType() const { return mBufferType; }
 	int GetBinding(unsigned int index, size_t* pOffset, size_t* pSize);
 

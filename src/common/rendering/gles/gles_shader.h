@@ -440,6 +440,7 @@ public:
 		tag |= (flavour.hasSpotLight & 1) << 25;
 		tag |= (flavour.paletteInterpolate & 1) << 26;
 		tag |= (flavour.instancing & 3) << 27;
+		tag |= uint64_t((flavour.instancing >> 2) & 1) << 33;	// 4: the multi draws' (their own geometry)
 		tag |= uint32_t(flavour.lightBlendMode & 3) << 29;
 		tag |= uint32_t(flavour.vanillaLighting ? 1 : 0) << 31;
 		tag |= uint64_t(flavour.lightmaps ? 1 : 0) << 32;

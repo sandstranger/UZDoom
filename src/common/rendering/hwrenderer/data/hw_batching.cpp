@@ -24,6 +24,8 @@
 #include "printf.h"
 #include "v_video.h"
 #include "flatvertices.h"
+#include "hw_lightbuffer.h"
+#include <algorithm>
 
 #ifdef __ANDROID__
 #define BATCHING_DEFAULT true
@@ -35,10 +37,16 @@ CVAR(Bool, r_instancing, BATCHING_DEFAULT, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
 CVAR(Bool, r_instancing_sprites, true, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
 CVAR(Bool, r_instancing_particles, true, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
 CVAR(Bool, r_instancing_models, true, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
+// Decals (bullet holes, blood, scorch marks) as instanced quads, like the sprites
+CVAR(Bool, r_instancing_decals, true, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
 CVAR(Bool, r_batch_walls, true, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
 // Plain walls (4 vertices, no lightmap) as instances: also batched across light level, colors and orientation
 CVAR(Bool, r_instancing_walls, true, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
 CVAR(Bool, r_batch_flats, true, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
+// Merged walls and flats as one multi draw (glMultiDraw*IndirectEXT) where the driver has it: with base instances
+// (GL_EXT_base_instance) each submission keeps its own light, colours and dynamic lights - the flats of sectors
+// of other light levels in one draw; without them the merged draws take commands instead of a rebuilt index list
+CVAR(Bool, r_batch_multidraw, true, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
 // A batch of one saves no draw call but costs an upload and a program switch.
 CVAR(Int, r_instancing_minbatch, 2, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
 // Instances per draw (128 bytes each); bounds the per-batch upload and the CPU staging memory.
@@ -65,6 +73,7 @@ bool BatchCategoryEnabled(EBatchCategory category)
 	case BC_Model:		return r_instancing_models;
 	case BC_Wall:		return r_batch_walls;
 	case BC_Flat:		return r_batch_flats;
+	case BC_Decal:		return r_instancing_decals;
 	default:			return false;
 	}
 }
@@ -224,6 +233,56 @@ void FRenderState::RestoreState(const FRenderStateSnapshot &s)
 	SetBackendState(s.backendState);
 }
 
+// The dynamic light list and the desaturation of an instance in one value (InstanceLightIndexSupported): (index + 1)
+// * 256 + desaturation * 255, an integer below 2^24 that a float holds exactly; index -1 none. The desaturation is
+// always n / 255 (SetColor's); anything else cannot go.
+static bool PackInstanceLight(int index, float desaturation, float &packed)
+{
+	const float d = desaturation * 255.f;
+	const long di = lrintf(d);
+	if (di < 0 || di > 255 || fabsf(d - float(di)) > 1e-3f || index < -1 || index >= 65534) return false;
+	packed = float((index + 1) * 256 + di);
+	return true;
+}
+
+// The light list's index in the window of the light buffer the batch reads: the whole buffer with shader storage;
+// with uniform blocks one block of GetBlockSize() elements, bound for the batch's draw instead of the block each
+// surface would bind (its index is relative to it then). The windows start on a grid of half a block: a list fits the
+// window of its start unless it is longer than the rest of the block (UploadLights caps a list at a block).
+static bool InstanceLightWindow(int lightIndex, int &window)
+{
+	auto lights = screen->mLights;
+	if (lights == nullptr) return false;
+	if (lights->GetBufferType())
+	{
+		window = 0;
+		return true;
+	}
+	const int blockSize = (int)lights->GetBlockSize();
+	const int align = std::max(1, (int)lights->GetBlockAlign());
+	int half = (blockSize / 2 / align) * align;
+	if (half < align) half = align;
+	const int start = (lightIndex / half) * half;
+	if (lightIndex + lights->GetUploadSize(lightIndex) > start + blockSize || start + blockSize > (int)lights->GetBufferElements())
+		return false;
+	window = start;
+	return true;
+}
+
+bool FRenderState::PrepareInstanceValues()
+{
+	if (!InstanceLightIndexSupported()) return true;
+	if (mLightIndex >= 0)
+	{
+		int window = 0;
+		if (!InstanceLightWindow(mLightIndex, window)) return false;
+		mInstanceLightWindow = window;
+	}
+	// (without lights: the window of the last list, so the instance joins the batch of its neighbours)
+	float packed;
+	return PackInstanceLight(mLightIndex >= 0 ? mLightIndex - mInstanceLightWindow : -1, mStreamData.uDesaturationFactor, packed);
+}
+
 void FRenderState::MakeKey(FRenderStateSnapshot &key, EBatchKind kind, int dt, int first, int count, bool indexed) const
 {
 	SaveState(key);
@@ -253,6 +312,8 @@ void FRenderState::MakeKey(FRenderStateSnapshot &key, EBatchKind kind, int dt, i
 		memset(key.lightParms, 0, sizeof(key.lightParms));
 		// a wall's normal comes from its instance (the seg)
 		if (kind == BK_Wall) sd.uVertexNormal = { 0, 0, 0, 0 };
+		// the dynamic light list too, where the instance carries it (PrepareInstanceValues): the window it is read through
+		if (const_cast<FRenderState *>(this)->InstanceLightIndexSupported()) key.lightIndex = mInstanceLightWindow;
 	}
 }
 
@@ -274,9 +335,13 @@ void FRenderState::FillInstanceValues(FInstanceGPU &inst) const
 	inst.addColor = PackColor(mStreamData.uAddColor);
 	inst.fogColor = PackColor(mFogColor);
 	inst.desaturation = mStreamData.uDesaturationFactor;
+	float packed;
+	if (const_cast<FRenderState *>(this)->InstanceLightIndexSupported() &&
+		PackInstanceLight(mLightIndex >= 0 ? mLightIndex - mInstanceLightWindow : -1, mStreamData.uDesaturationFactor, packed))
+		inst.desaturation = packed;
 }
 
-void FRenderState::ApplyInstanceValues(const FInstanceGPU &inst)
+void FRenderState::ApplyInstanceValues(const FInstanceGPU &inst, int lightWindow)
 {
 	memcpy(&mStreamData.uVertexColor, inst.color, sizeof(inst.color));
 	memcpy(mLightParms, inst.lightAttr, sizeof(inst.lightAttr));
@@ -287,6 +352,14 @@ void FRenderState::ApplyInstanceValues(const FInstanceGPU &inst)
 	mFogColor = UnpackColor(inst.fogColor);
 	mStreamData.uFogColor = mFogColor;
 	mStreamData.uDesaturationFactor = inst.desaturation;
+	if (InstanceLightIndexSupported())
+	{
+		// the replay of a packed instance (FillInstanceValues): its own light list and desaturation again
+		const int packed = int(inst.desaturation);
+		const int index = (packed >> 8) - 1;
+		mLightIndex = index >= 0 ? index + lightWindow : -1;
+		mStreamData.uDesaturationFactor = (packed & 255) * (1.0f / 255.0f);
+	}
 }
 
 //==========================================================================
@@ -404,7 +477,7 @@ void FRenderState::FlushBatch(FDrawBatch &batch, EBatchBreak reason)
 			auto &item = batch.items[i];
 			if (batch.kind != BK_Merge)
 			{
-				ApplyInstanceValues(batch.instances[i]);
+				ApplyInstanceValues(batch.instances[i], batch.key.lightIndex);
 				if (batch.kind == BK_Model) memcpy(mModelMatrix.mMatrix, batch.instances[i].xform, sizeof(float) * 16);
 				if (batch.kind == BK_Wall) SetNormal(WallInstanceNormal(batch.instances[i]));
 			}
@@ -435,7 +508,7 @@ void FRenderState::DrawQuad(int vertexindex, const FVector3 *corners, float ul, 
 	// The instanced quad shader takes its transform from the corners; a model or texture
 	// matrix, a special effect shader or a disabled category goes the regular way.
 	if (mBatchScope == BS_None || mFlushingBatch || corners == nullptr || mModelMatrixEnabled || mSpecialEffect != EFF_NONE ||
-		!BatchCategoryEnabled(category) || !BatchingSupported(BK_Quad))
+		!BatchCategoryEnabled(category) || !BatchingSupported(BK_Quad) || !PrepareInstanceValues())
 	{
 		Draw(DT_TriangleStrip, vertexindex, 4);
 		return;
@@ -467,7 +540,7 @@ void FRenderState::DrawWall(int vertexindex, const float seg[4], const float z[4
 	// The instanced wall shader takes its transform from the instance like the sprite quads; whatever
 	// rules those out, or turned off wall instancing, leaves the wall to merging with its neighbours.
 	if (mBatchScope == BS_None || mFlushingBatch || mModelMatrixEnabled || mSpecialEffect != EFF_NONE ||
-		!BatchCategoryEnabled(BC_Wall) || !r_instancing_walls || !BatchingSupported(BK_Wall))
+		!BatchCategoryEnabled(BC_Wall) || !r_instancing_walls || !BatchingSupported(BK_Wall) || !PrepareInstanceValues())
 	{
 		DrawMerged(DT_TriangleFan, vertexindex, 4, false, BC_Wall);
 		return;
@@ -499,7 +572,7 @@ void FRenderState::DrawModel(int dt, int index, int count, bool indexed)
 {
 	batchStats.submissions[BC_Model]++;
 	if (mBatchScope == BS_None || mFlushingBatch || !mModelMatrixEnabled || mSpecialEffect != EFF_NONE ||
-		!BatchCategoryEnabled(BC_Model) || !BatchingSupported(BK_Model))
+		!BatchCategoryEnabled(BC_Model) || !BatchingSupported(BK_Model) || !PrepareInstanceValues())
 	{
 		if (indexed) DrawIndexed(dt, index, count);
 		else Draw(dt, index, count);
@@ -536,6 +609,25 @@ void FRenderState::DrawMerged(int dt, int index, int count, bool indexed, EBatch
 {
 	batchStats.submissions[category]++;
 	unsigned numIndices = MergedIndexCount(dt, count, indexed);
+
+	// A multi draw: the submission's own geometry as a command with its own instance - the per-instance values
+	// (light level, colours, dynamic lights) apart from the key like the instanced kinds'
+	if (mBatchScope != BS_None && !mFlushingBatch && numIndices > 0 && index >= 0 && mSpecialEffect == EFF_NONE && r_batch_multidraw &&
+		BatchCategoryEnabled(category) && BatchingSupported(BK_Draws) && PrepareInstanceValues())
+	{
+		double t0 = BatchStatsTiming() ? BatchTimeMs() : 0;
+		FRenderStateSnapshot key;
+		MakeKey(key, BK_Draws, 0, 0, 0, false);
+		FDrawBatch *batch = FindBatch(key, BK_Draws);
+		FInstanceGPU &inst = batch->instances[batch->instances.Reserve(1)];
+		memset(inst.xform, 0, sizeof(inst.xform));
+		FillInstanceValues(inst);
+		batch->items.Push({ dt, index, count, (int8_t)indexed, (int8_t)category });
+		if (t0 != 0) batchStats.buildMs += BatchTimeMs() - t0;
+		if (batch->items.Size() >= BatchMaxInstances()) FlushBatch(*batch, BB_Capacity);
+		return;
+	}
+
 	bool ok = mBatchScope != BS_None && !mFlushingBatch && numIndices > 0 && index >= 0 && numIndices <= BATCH_MAX_MERGED_INDICES &&
 		BatchCategoryEnabled(category) && BatchingSupported(BK_Merge);
 	if (ok && indexed)
@@ -621,8 +713,8 @@ void FRenderState::BuildMergedIndices(const FDrawBatch &batch, const uint32_t *s
 CCMD(r_batch_stats_print)
 {
 	const auto &s = batchStatsLast;
-	static const char *cats[BC_Count] = { "sprites", "particles", "models", "walls", "flats" };
-	static const char *kinds[5] = { "-", "quad", "model", "merge", "wall" };
+	static const char *cats[BC_Count] = { "sprites", "particles", "models", "walls", "flats", "decals" };
+	static const char *kinds[6] = { "-", "quad", "model", "merge", "wall", "multi draw" };
 	static const char *reasons[BB_Count] = { "state change", "other draw", "immediate state", "capacity", "scope end", "evicted" };
 
 	Printf("Draw batching (%s), last frame:\n", r_instancing ? "on" : "off");
@@ -631,11 +723,12 @@ CCMD(r_batch_stats_print)
 		total, s.draws, s.replayedDraws, s.instancedDraws, s.mergedDraws);
 	for (int c = 0; c < BC_Count; c++)
 		Printf("  %-9s: %u submitted, %u drawn in batches\n", cats[c], s.submissions[c], s.batched[c]);
-	unsigned nb = s.batches[BK_Quad] + s.batches[BK_Model] + s.batches[BK_Merge] + s.batches[BK_Wall];
+	unsigned nb = s.batches[BK_Quad] + s.batches[BK_Model] + s.batches[BK_Merge] + s.batches[BK_Wall] + s.batches[BK_Draws];
 	unsigned drawnBatches = s.instancedDraws + s.mergedDraws;
-	Printf("  batches flushed: %u (%s %u, %s %u, %s %u, %s %u); drawn as one call: %u, average size %.2f, max %u\n",
+	Printf("  batches flushed: %u (%s %u, %s %u, %s %u, %s %u, %s %u); drawn as one call: %u, average size %.2f, max %u\n",
 		nb, kinds[1], s.batches[BK_Quad], kinds[2], s.batches[BK_Model], kinds[3], s.batches[BK_Merge], kinds[4], s.batches[BK_Wall],
-		drawnBatches, drawnBatches ? double(s.batchedItems) / drawnBatches : 0.0, s.maxBatch);
+		kinds[5], s.batches[BK_Draws], drawnBatches, drawnBatches ? double(s.batchedItems) / drawnBatches : 0.0, s.maxBatch);
+	Printf("  multi draws (glMultiDraw*IndirectEXT): %u calls, %u commands\n", s.multiDraws, s.multiDrawCommands);
 	for (int r = 0; r < BB_Count; r++)
 		if (s.breaks[r]) Printf("  batch ended by %s: %u\n", reasons[r], s.breaks[r]);
 	Printf("  shader switches %u, texture switches %u, vertex/index buffer binds %u\n", s.shaderSwitches, s.textureSwitches, s.bufferBinds);

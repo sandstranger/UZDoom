@@ -34,9 +34,11 @@
 #include <stddef.h>
 #include <algorithm>
 #include "hwrenderer/data/hw_viewpointbuffer.h"
+#include "hw_multidrawtest.h"
 #include "texturemanager.h"
 
 EXTERN_CVAR(Bool, gl_es_persistent_buffers)
+EXTERN_CVAR(Bool, r_batch_multidraw)
 
 namespace OpenGLRenderer
 {
@@ -85,6 +87,7 @@ void FGLRenderState::Reset()
 	// Called for a new context: whatever the old one owned is gone with it.
 	mInstanceStream = {};
 	mIndexStream = {};
+	mIndirectStream = {};
 	mBatchCaps = -1;
 }
 
@@ -740,7 +743,20 @@ bool FGLRenderState::BatchingSupported(EBatchKind kind)
 		DPrintf(DMSG_NOTIFY, "Draw batching: merged draws %s, instancing %s (GL_MAX_VERTEX_ATTRIBS %d)\n",
 			merge ? "available" : "unavailable", instancing ? "available" : "unavailable", maxAttribs);
 	}
+	if (kind == BK_Draws)
+	{
+		// each submission's own geometry, a command with its own instance: multi draw indirect with base instances
+		// (gl_interface.cpp tested both on this context)
+		return (mBatchCaps & 2) != 0 && gl.multiDrawIndirect && gl.baseInstance;
+	}
 	return (mBatchCaps & (kind == BK_Merge ? 1 : 2)) != 0;
+}
+
+// The instanced shaders read the instance's dynamic light list (gl_shader.cpp's InstancingFragmentDecl), through the
+// light block window of the batch (DrawInstancedBatch binds it)
+bool FGLRenderState::InstanceLightIndexSupported()
+{
+	return BatchingSupported(BK_Quad);
 }
 
 // Instance/index streams. With GL_EXT_buffer_storage (OpenGL ES) the data goes into a
@@ -810,7 +826,7 @@ void FGLRenderState::EndStreamFrame()
 void FGLRenderState::BeginStreamFrame()
 {
 	mStreamFrame = (mStreamFrame + 1) % STREAM_FRAMES;
-	mInstanceStream.regionPos = mIndexStream.regionPos = 0;
+	mInstanceStream.regionPos = mIndexStream.regionPos = mIndirectStream.regionPos = 0;
 	mStreamFrameUsable = true;
 	void *&fence = mStreamFences[mStreamFrame];
 	if (fence)
@@ -904,9 +920,89 @@ size_t FGLRenderState::UploadStream(StreamBuffer &buf, unsigned int target, size
 	return offset;
 }
 
+//==========================================================================
+//
+// Multi draw indirect (gl.multiDrawIndirect): the items of a batch as commands, one
+// glMultiDraw*IndirectEXT per run of items of the same kind (indexed triangles, or a
+// primitive of the vertex buffer), in their order - an ordered scope's order stays.
+// Instanced: each command's base instance is its item's instance (gl.baseInstance).
+//
+//==========================================================================
+
+bool FGLRenderState::DrawMultiCommands(FDrawBatch &batch, bool instanced)
+{
+	static const int dt2gl[] = { GL_POINTS, GL_LINES, GL_TRIANGLES, GL_TRIANGLE_FAN, GL_TRIANGLE_STRIP };
+	const unsigned n = batch.items.Size();
+	unsigned numElements = 0;
+	for (auto &item : batch.items) numElements += item.indexed ? 1 : 0;
+	const size_t elementBytes = numElements * sizeof(HWDrawElementsIndirectCommand);
+	mCommandBytes.Resize(unsigned(elementBytes + (n - numElements) * sizeof(HWDrawArraysIndirectCommand)));
+	auto elements = (HWDrawElementsIndirectCommand *)mCommandBytes.Data();
+	auto arrays = (HWDrawArraysIndirectCommand *)(mCommandBytes.Data() + elementBytes);
+	unsigned e = 0, a = 0;
+	for (unsigned i = 0; i < n; i++)
+	{
+		auto &item = batch.items[i];
+		if (item.indexed) elements[e++] = { uint32_t(item.count), 1, uint32_t(item.index), 0, instanced ? i : 0u };
+		else arrays[a++] = { uint32_t(item.count), 1, uint32_t(item.index), instanced ? i : 0u };
+	}
+
+#if defined(__arm__) || defined(__i386__)
+	const size_t maxStream = 256 * 1024;
+	const size_t regionSize = 64 * 1024;
+#else
+	const size_t maxStream = 1024 * 1024;
+	const size_t regionSize = 128 * 1024;	// 6000+ commands per frame in the persistent stream
+#endif
+	unsigned int streamId = 0;
+	const size_t offset = UploadStream(mIndirectStream, GL_DRAW_INDIRECT_BUFFER, maxStream, regionSize, mCommandBytes.Data(), mCommandBytes.Size(), streamId);
+	if (offset == SIZE_MAX) return false;
+	glBindBuffer(GL_DRAW_INDIRECT_BUFFER, streamId);
+
+	typedef void (HW_MDI_APIENTRY *MultiDrawArraysIndirectProc)(GLenum mode, const void *indirect, GLsizei drawcount, GLsizei stride);
+	typedef void (HW_MDI_APIENTRY *MultiDrawElementsIndirectProc)(GLenum mode, GLenum type, const void *indirect, GLsizei drawcount, GLsizei stride);
+	auto multiDrawArrays = (MultiDrawArraysIndirectProc)gl.pMultiDrawArraysIndirect;
+	auto multiDrawElements = (MultiDrawElementsIndirectProc)gl.pMultiDrawElementsIndirect;
+
+	GLBuffer::FlushPendingWrites();
+	drawcalls.Clock();
+	e = a = 0;
+	for (unsigned first = 0; first < n; )
+	{
+		const bool indexed = batch.items[first].indexed != 0;
+		const int drawType = batch.items[first].drawType;
+		unsigned last = first + 1;
+		while (last < n && (batch.items[last].indexed != 0) == indexed && batch.items[last].drawType == drawType) last++;
+		const GLsizei count = GLsizei(last - first);
+		if (indexed)
+		{
+			multiDrawElements(dt2gl[drawType], GL_UNSIGNED_INT, (const void *)(uintptr_t)(offset + e * sizeof(HWDrawElementsIndirectCommand)), count, sizeof(HWDrawElementsIndirectCommand));
+			e += count;
+			// ANGLE (Vulkan) keeps the index buffer offset of the draw before a multi draw as its last one and may skip
+			// binding the buffer again for the next direct draw of it: bound anew, it binds it
+			if (mIndexBuffer)
+			{
+				glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+				static_cast<GLIndexBuffer*>(mIndexBuffer)->Bind();
+			}
+		}
+		else
+		{
+			multiDrawArrays(dt2gl[drawType], (const void *)(uintptr_t)(offset + elementBytes + a * sizeof(HWDrawArraysIndirectCommand)), count, sizeof(HWDrawArraysIndirectCommand));
+			a += count;
+		}
+		batchStats.multiDraws++;
+		batchStats.multiDrawCommands += count;
+		first = last;
+	}
+	drawcalls.Unclock();
+	return true;
+}
+
 bool FGLRenderState::DrawInstancedBatch(FDrawBatch &batch)
 {
-	const int variant = batch.kind == BK_Quad ? 1 : (batch.kind == BK_Model ? 2 : 3);
+	const int variant = batch.kind == BK_Quad ? 1 : (batch.kind == BK_Model ? 2 : (batch.kind == BK_Wall ? 3 : 4));
+	if (batch.kind == BK_Draws && !(gl.multiDrawIndirect && gl.baseInstance)) return false;
 	unsigned count = batch.instances.Size();
 
 	// The material decides the shader (ApplyMaterial sets mEffectState), so apply it first.
@@ -932,6 +1028,19 @@ bool FGLRenderState::DrawInstancedBatch(FDrawBatch &batch)
 	ApplyShader();
 	mInstancedShader = nullptr;
 
+	// the dynamic light lists: the batch's window of the light buffer (the instances' indexes are relative to it,
+	// FRenderState::PrepareInstanceValues), not the block of the first surface's
+	if (InstanceLightIndexSupported() && !screen->mLights->GetBufferType())
+	{
+		size_t start, size;
+		screen->mLights->GetBinding(unsigned(batch.key.lightIndex), &start, &size);
+		if (start != mLastMappedLightIndex || screen->mPipelineNbr > 1)
+		{
+			mLastMappedLightIndex = start;
+			static_cast<GLDataBuffer*>(screen->mLights->GetBuffer())->BindRange(nullptr, start, size);
+		}
+	}
+
 	// Per-instance attributes. The per-vertex ones (bound by ApplyBuffers) keep divisor 0.
 	const GLsizei stride = sizeof(FInstanceGPU);
 	static const int dt2gl[] = { GL_POINTS, GL_LINES, GL_TRIANGLES, GL_TRIANGLE_FAN, GL_TRIANGLE_STRIP };
@@ -940,6 +1049,13 @@ bool FGLRenderState::DrawInstancedBatch(FDrawBatch &batch)
 		// OpenGL ES 3.2: the instance formats and the divisor belong to binding point GLES32_INSTANCE_BINDING once
 		// and for all - one glBindVertexBuffer for the stream; nothing to undo afterwards
 		GLVertexBuffer::BindInstances(streamId, offset, stride, offsetof(FInstanceGPU, color));
+		if (batch.kind == BK_Draws)
+		{
+			// each item a command of its own geometry, its base instance its instance
+			if (!DrawMultiCommands(batch, true)) return false;
+			batchStats.instancedDraws++;
+			return true;
+		}
 		GLBuffer::FlushPendingWrites();
 		drawcalls.Clock();
 		if (batch.kind == BK_Quad || batch.kind == BK_Wall)
@@ -1000,6 +1116,16 @@ bool FGLRenderState::DrawInstancedBatch(FDrawBatch &batch)
 
 bool FGLRenderState::DrawMergedBatch(FDrawBatch &batch)
 {
+	if (gl.multiDrawIndirect && r_batch_multidraw)
+	{
+		// the items as commands: nothing triangulated or copied on the CPU
+		Apply();
+		if (DrawMultiCommands(batch, false))
+		{
+			batchStats.mergedDraws++;
+			return true;
+		}
+	}
 	auto vd = screen->mVertexData;
 	mMergedIndices.Resize(batch.mergedIndices);
 	BuildMergedIndices(batch, vd->ibo_data.Data(), vd->ibo_data.Size(), mMergedIndices.Data());
@@ -1033,6 +1159,8 @@ void FGLRenderState::ReleaseBatchResources()
 	if (mInstanceStream.id || mInstanceStream.persistentId) GLVertexBuffer::InstanceStreamGone();	// (OpenGL ES 3.2: still on its binding point)
 	if (mInstanceStream.id) glDeleteBuffers(1, &mInstanceStream.id);
 	if (mIndexStream.id) glDeleteBuffers(1, &mIndexStream.id);
+	if (mIndirectStream.id) glDeleteBuffers(1, &mIndirectStream.id);
+	if (mIndirectStream.persistentId) glDeleteBuffers(1, &mIndirectStream.persistentId);
 	// deleting a mapped buffer releases its mapping
 	if (mInstanceStream.persistentId) glDeleteBuffers(1, &mInstanceStream.persistentId);
 	if (mIndexStream.persistentId) glDeleteBuffers(1, &mIndexStream.persistentId);
@@ -1046,6 +1174,7 @@ void FGLRenderState::ReleaseBatchResources()
 	mStreamFrameUsable = true;
 	mInstanceStream = {};
 	mIndexStream = {};
+	mIndirectStream = {};
 	mMergedIndices.Reset();
 	mBatchCaps = -1;
 }

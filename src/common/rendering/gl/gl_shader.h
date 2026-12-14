@@ -307,8 +307,8 @@ private:
 	FString mVertLump, mFragLump, mProcLump, mLightLump, mDefines;
 	bool mHasProc = false, mHasLight = false, mIsGBuffer = false, mParamsStored = false;
 	AllShaderIndex mType = MATSHADER_Default;
-	FShader *mInstanced[3] = {};		// INSTANCED_QUADS, INSTANCED_MODELS, INSTANCED_WALLS
-	bool mInstancedFailed[3] = {};
+	FShader *mInstanced[4] = {};		// INSTANCED_QUADS, INSTANCED_MODELS, INSTANCED_WALLS, the draws' own geometry (multi draw)
+	bool mInstancedFailed[4] = {};
 	FShader *mClipVariant = nullptr;	// CLIP_EMULATION
 	bool mClipVariantFailed = false;
 	bool mIsClipVariant = false;

@@ -260,6 +260,7 @@ enum EBatchCategory
 	BC_Model,
 	BC_Wall,
 	BC_Flat,
+	BC_Decal,
 	BC_Count
 };
 
@@ -270,6 +271,8 @@ enum EBatchKind
 	BK_Model,		// instanced: one shared mesh range, model matrix per instance
 	BK_Merge,		// several fans/strips/indexed triangle ranges -> one indexed triangle list
 	BK_Wall,		// instanced: one shared 4-vertex strip, a wall quad per instance (DrawWall)
+	BK_Draws,		// multi draw: each submission's own fan/strip/indexed range, a command each with its own instance
+					// (per-instance values) - glMultiDraw*IndirectEXT with base instances
 };
 
 enum EBatchScope
@@ -423,6 +426,13 @@ protected:
 	// Backend hooks. The defaults disable batching entirely, so a backend that does not
 	// implement them (Vulkan, desktop GL unless enabled, GLES2) draws exactly as before.
 	virtual bool BatchingSupported(EBatchKind kind) { return false; }
+	// The backend's instanced shaders take the dynamic light list from the instance (packed with the desaturation,
+	// see FillInstanceValues): surfaces under other dynamic lights are instances of one draw
+	virtual bool InstanceLightIndexSupported() { return false; }
+	// Whether the instance values can be encoded (InstanceLightIndexSupported: the light list in the window of the light
+	// buffer the batch reads, mInstanceLightWindow, which it sets); every batched submission asks first
+	bool PrepareInstanceValues();
+	int mInstanceLightWindow = 0;	// the light buffer element the batch's light block starts at (key.lightIndex)
 	// Draw the batch with the batch's state already restored. Returning false makes the
 	// caller replay the individual submissions instead (e.g. a shader variant failed to build).
 	virtual bool DrawInstancedBatch(FDrawBatch &batch) { return false; }
@@ -431,7 +441,7 @@ protected:
 	virtual void SetBackendState(uint32_t state) {}
 
 	void FlushBatch(FDrawBatch &batch, EBatchBreak reason);
-	void ApplyInstanceValues(const FInstanceGPU &inst);
+	void ApplyInstanceValues(const FInstanceGPU &inst, int lightWindow);
 	FDrawBatch *FindBatch(const FRenderStateSnapshot &key, EBatchKind kind);
 	void MakeKey(FRenderStateSnapshot &key, EBatchKind kind, int dt, int first, int count, bool indexed) const;
 	void FillInstanceValues(FInstanceGPU &inst) const;

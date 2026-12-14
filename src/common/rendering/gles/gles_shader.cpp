@@ -906,8 +906,10 @@ static FString VariantConfig(const ShaderFlavourData &flavour)
 	variantConfig.AppendFormat("#define DEF_PALETTE_INTERPOLATE %d\n", flavour.paletteInterpolate);
 	variantConfig.AppendFormat("#define DEF_LIGHT_BLEND_MODE %d\n", flavour.lightBlendMode);
 	variantConfig.AppendFormat("#define DEF_VANILLA_LIGHTING %d\n", flavour.vanillaLighting);
+	// 4: a multi draw's commands - the draws' own vertices and matrices, the per-instance values from the base instance
 	if (flavour.instancing && gles.essl320)
-		variantConfig << "#define INSTANCING\n" << (flavour.instancing == 1 ? "#define INSTANCED_QUADS\n" : (flavour.instancing == 2 ? "#define INSTANCED_MODELS\n" : "#define INSTANCED_WALLS\n"));
+		variantConfig << "#define INSTANCING\n" << (flavour.instancing == 1 ? "#define INSTANCED_QUADS\n" : (flavour.instancing == 2 ? "#define INSTANCED_MODELS\n" :
+			(flavour.instancing == 3 ? "#define INSTANCED_WALLS\n" : "")));
 	if (flavour.lightmaps)
 		variantConfig << "#define LIGHTMAPS\n" << (gles.lightmapArrays ? "#define LIGHTMAP_ARRAY\n" : "");
 	return variantConfig;

@@ -167,6 +167,12 @@ namespace OpenGLESRenderer
 		void *pRenderbufferStorageMultisample;	// their entry points: core on GLES 3.0, ...ANGLE/...NV on GLES 2.0
 		void *pBlitFramebuffer;
 		bool angle;				// the driver is ANGLE (GL_RENDERER names it)
+		// GL_EXT_multi_draw_indirect (GLES 3.2 mode): listed, its entry points there, and its test draw right
+		// (hw_multidrawtest.h, ANGLE and native drivers alike); baseInstance: GL_EXT_base_instance and its test the same
+		bool multiDrawIndirect;
+		bool baseInstance;
+		void *pMultiDrawArraysIndirect;
+		void *pMultiDrawElementsIndirect;
 		int maxSamples;			// multisampled renderbuffers: highest count RGBA8 and depth/stencil both support
 		// Post-process render targets (GLES 3.2 mode)
 		bool colorbuffer16f;	// R16F/RG16F/RGBA16F are color-renderable (EXT_color_buffer_half_float/_float)

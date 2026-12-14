@@ -30,6 +30,7 @@
 #include "v_video.h"
 #include "printf.h"
 #include "gl_interface.h"
+#include "hw_multidrawtest.h"
 #ifdef __ANDROID__
 #include <SDL.h>
 #endif
@@ -208,6 +209,33 @@ static void LoadESCapabilities()
 	{
 		gl.pBufferStorage = GetESProc("glBufferStorageEXT");
 		gl.bufferstorage = gl.pBufferStorage != nullptr;
+	}
+
+	// Multi draw indirect: the merged walls and flats as one call (FGLRenderState::DrawMultiBatch). Listed in the
+	// context's extensions, entry points handed out, and a test draw that came out right - native drivers and ANGLE
+	// (which emulates the commands without the Vulkan features) alike; base instances on top of it the same way.
+	gl.multiDrawIndirect = gl.baseInstance = false;
+	gl.pMultiDrawArraysIndirect = gl.pMultiDrawElementsIndirect = nullptr;
+	if (gl.esphysical >= 310 && CheckExtension("GL_EXT_multi_draw_indirect"))
+	{
+		gl.pMultiDrawArraysIndirect = GetESProc("glMultiDrawArraysIndirectEXT");
+		gl.pMultiDrawElementsIndirect = GetESProc("glMultiDrawElementsIndirectEXT");
+		const char *failure = HW_TestMultiDrawIndirect(gl.pMultiDrawArraysIndirect, gl.pMultiDrawElementsIndirect, false);
+		gl.multiDrawIndirect = failure == nullptr;
+		const char *baseFailure = "GL_EXT_base_instance not listed";
+		if (gl.multiDrawIndirect && CheckExtension("GL_EXT_base_instance"))
+		{
+			baseFailure = HW_TestMultiDrawIndirect(gl.pMultiDrawArraysIndirect, gl.pMultiDrawElementsIndirect, true);
+			gl.baseInstance = baseFailure == nullptr;
+		}
+		if (!gl.multiDrawIndirect)
+			gl.pMultiDrawArraysIndirect = gl.pMultiDrawElementsIndirect = nullptr;
+		Printf("GL_EXT_multi_draw_indirect: %s; base instances: %s\n", gl.multiDrawIndirect ? "used" : failure,
+			gl.baseInstance ? "used" : (gl.multiDrawIndirect ? baseFailure : "-"));
+	}
+	else
+	{
+		Printf("GL_EXT_multi_draw_indirect: not listed\n");
 	}
 
 	gl.framebufferFetch = 0;

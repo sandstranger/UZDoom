@@ -96,7 +96,10 @@ class FGLRenderState final : public FRenderState
 	bool mStreamFrameUsable = true;			// this frame's region is free (its fence signalled)
 	bool PersistentStreamsAvailable();
 	size_t UploadPersistentStream(StreamBuffer &buf, unsigned int target, size_t regionSize, const void *data, size_t bytes);
-	StreamBuffer mInstanceStream, mIndexStream;
+	StreamBuffer mInstanceStream, mIndexStream, mIndirectStream;
+	TArray<uint8_t> mCommandBytes;		// a multi draw's indirect commands (DrawMultiCommands)
+	// the batch's items as glMultiDraw*IndirectEXT commands (instanced: each its own base instance), in their order
+	bool DrawMultiCommands(FDrawBatch &batch, bool instanced);
 	int mBatchCaps = -1;				// bit 0: merged draws, bit 1: instancing; -1 = not probed yet
 	FShader *mInstancedShader = nullptr;	// overrides the shader selection in ApplyShader
 	bool mClipPlane0 = false;			// the viewpoint has a portal/mirror clip plane (EnableClipDistance(0))
@@ -120,6 +123,7 @@ protected:
 	bool BatchingSupported(EBatchKind kind) override;
 	bool DrawInstancedBatch(FDrawBatch &batch) override;
 	bool DrawMergedBatch(FDrawBatch &batch) override;
+	bool InstanceLightIndexSupported() override;
 	uint32_t GetBackendState() const override { return uint32_t(mDepthFunc) | (uint32_t(mCullMode) << 4); }
 	void SetBackendState(uint32_t state) override
 	{

@@ -489,6 +489,9 @@ flat out float vInstDesaturation;
 #endif
 )";
 
+// The instance's desaturation value carries its dynamic light list too (FRenderState::FillInstanceValues):
+// (uLightIndex + 1) * 256 + desaturation * 255, an integer a float holds exactly - the surfaces under other
+// lights are instances of one draw.
 static const char *InstancingFragmentDecl = R"(
 #ifdef INSTANCING
 flat in vec4 vInstLightAttr;
@@ -502,7 +505,8 @@ flat in float vInstDesaturation;
 #define uObjectColor vInstObjectColor
 #define uAddColor vInstAddColor
 #define uFogColor vInstFogColor
-#define uDesaturationFactor vInstDesaturation
+#define uDesaturationFactor (float(int(vInstDesaturation) & 255) * (1.0 / 255.0))
+#define uLightIndex ((int(vInstDesaturation) >> 8) - 1)
 #endif
 )";
 
@@ -1171,12 +1175,14 @@ FShader *FShader::BuildVariant(const FString &extraDefines, const char *what)
 
 FShader *FShader::GetInstancedVariant(int variant)
 {
-	if (variant < 1 || variant > 3 || !mParamsStored) return nullptr;
+	if (variant < 1 || variant > 4 || !mParamsStored) return nullptr;
 	int slot = variant - 1;
 	if (mInstanced[slot] || mInstancedFailed[slot]) return mInstanced[slot];
 
+	// 4: the draws' own vertices and matrices, only the per-instance values from the instance (a multi draw's
+	// commands, each with its base instance: FGLRenderState::DrawMultiBatch)
 	FString defines;
-	static const char *const kindDefines[3] = { "#define INSTANCED_QUADS\n", "#define INSTANCED_MODELS\n", "#define INSTANCED_WALLS\n" };
+	static const char *const kindDefines[4] = { "#define INSTANCED_QUADS\n", "#define INSTANCED_MODELS\n", "#define INSTANCED_WALLS\n", "" };
 	defines << "#define INSTANCING\n" << kindDefines[slot];
 	FShader *shader = BuildVariant(defines, "Instanced");	// nullptr: drawn without instancing
 	if (shader == nullptr && sCacheOnly)
@@ -1187,7 +1193,7 @@ FShader *FShader::GetInstancedVariant(int variant)
 		shader->mParent = mParent;
 		if (!sCacheOnly)
 		{
-			static const char *const kinds[2][3] = { { "q", "m", "w" }, { "cq", "cm", "cw" } };
+			static const char *const kinds[2][4] = { { "q", "m", "w", "d" }, { "cq", "cm", "cw", "cd" } };
 			RecordVariantUse(kinds[mIsClipVariant ? 1 : 0][slot]);
 		}
 	}
@@ -1264,7 +1270,8 @@ int FShader::PrewarmVariants(const TArray<FString> &recorded)
 	if (used("q") && GetInstancedVariant(1)) loaded++;
 	if (used("m") && GetInstancedVariant(2)) loaded++;
 	if (used("w") && GetInstancedVariant(3)) loaded++;
-	if (used("c") || used("cq") || used("cm") || used("cw"))
+	if (used("d") && GetInstancedVariant(4)) loaded++;
+	if (used("c") || used("cq") || used("cm") || used("cw") || used("cd"))
 	{
 		FShader *clip = GetClipVariant();
 		if (clip != this)
@@ -1273,6 +1280,7 @@ int FShader::PrewarmVariants(const TArray<FString> &recorded)
 			if (used("cq") && clip->GetInstancedVariant(1)) loaded++;
 			if (used("cm") && clip->GetInstancedVariant(2)) loaded++;
 			if (used("cw") && clip->GetInstancedVariant(3)) loaded++;
+			if (used("cd") && clip->GetInstancedVariant(4)) loaded++;
 		}
 	}
 	sCacheOnly = false;
