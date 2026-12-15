@@ -204,6 +204,7 @@ namespace OpenGLESRenderer
 			GLuint vao;
 			glGenVertexArrays(1, &vao);
 			glBindVertexArray(vao);
+			gles.vao = vao;
 		}
 #endif
 		CollectExtensions();

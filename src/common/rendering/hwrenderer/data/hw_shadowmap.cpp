@@ -56,13 +56,21 @@
 cycle_t IShadowMap::UpdateCycles;
 int IShadowMap::LightsProcessed;
 int IShadowMap::LightsShadowmapped;
+int IShadowMap::LightsCulled;
+int IShadowMap::RowsTraced;
+int IShadowMap::Draws;
 
 CVAR(Bool, gl_light_shadowmap, false, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
+// the texture path (GLES 3.2, the GLES renderer) traces its dirty rows in one instanced draw, not one draw per run of rows
+CVAR(Bool, gl_shadowmap_instancing, true, CVAR_GLOBALCONFIG)
+// only the lights that reach a sector the main view sees get a row (and a trace), not every light in its frustum
+CVAR(Bool, gl_shadowmap_cull, true, CVAR_GLOBALCONFIG)
 
 ADD_STAT(shadowmap)
 {
 	FString out;
-	out.Format("upload=%04.2f ms  lights=%d  shadowmapped=%d", IShadowMap::UpdateCycles.TimeMS(), IShadowMap::LightsProcessed, IShadowMap::LightsShadowmapped);
+	out.Format("upload=%04.2f ms  lights=%d  shadowmapped=%d  culled=%d  traced=%d  draws=%d", IShadowMap::UpdateCycles.TimeMS(), IShadowMap::LightsProcessed,
+		IShadowMap::LightsShadowmapped, IShadowMap::LightsCulled, IShadowMap::RowsTraced, IShadowMap::Draws);
 	return out;
 }
 
@@ -98,6 +106,9 @@ bool IShadowMap::PerformUpdate()
 
 	LightsProcessed = 0;
 	LightsShadowmapped = 0;
+	LightsCulled = 0;
+	RowsTraced = 0;
+	Draws = 0;
 
 	// CollectLights will be null if the calling code decides that shadowmaps are not needed.
 	if (CollectLights != nullptr)
@@ -233,6 +244,7 @@ void IShadowMap::EndLights()
 		SetLight(c.row, c.x, c.y, c.z, row.tracedRadius);
 	}
 	LightsShadowmapped = mOrder.Size();
+	RowsTraced = mDirtyRows.Size();
 }
 
 void IShadowMap::Reset()

@@ -49,6 +49,8 @@ EXTERN_CVAR (Bool, gl_light_sprites);
 EXTERN_CVAR (Bool, gl_light_particles);
 EXTERN_CVAR (Bool, gl_light_shadowmap);
 EXTERN_CVAR (Int, gl_shadowmap_quality);
+EXTERN_CVAR (Bool, gl_shadowmap_instancing);
+EXTERN_CVAR (Bool, gl_shadowmap_cull);
 
 EXTERN_CVAR(Int, gl_fogmode)
 EXTERN_CVAR(Bool,gl_mirror_envmap)

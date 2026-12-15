@@ -71,6 +71,7 @@ public:
 	void BeginFrame() override;
 	bool ShadowMapsSupported() override;
 	void UpdateShadowMap() override;
+	bool ShadowMapAfterScene() override { return true; }
 	void SetViewportRects(IntRect *bounds) override;
 	void BlurScene(float amount, bool force = false) override;
 	void UpdatePalette() override;

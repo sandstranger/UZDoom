@@ -281,7 +281,11 @@ public:
 	void RenderPortal(HWPortal *p, FRenderState &state, bool usestencil);
 	void EndDrawScene(sector_t * viewsector, FRenderState &state);
 	void DrawEndScene2D(sector_t * viewsector, FRenderState &state);
-	void Set3DViewport(FRenderState &state);
+	void Set3DViewport(FRenderState &state, bool clear = true);
+
+	// RenderViewpoint: the main view's scene updates the shadow map before it draws (FrameBuffer::ShadowMapAfterScene);
+	// its target is not cleared until then
+	bool shadowMapPending = false;
 	void ProcessScene(bool toscreen, bool drawpsprites);
 
 	bool DoOneSectorUpper(subsector_t * subsec, float planez, area_t in_area);
@@ -386,3 +390,6 @@ bool CheckFog(FLevelLocals* Level, sector_t* frontsector, sector_t* backsector, 
 void SetColor(FRenderState& state, FLevelLocals* Level, ELightMode lightmode, int sectorlightlevel, int rellight, bool fullbright, const FColormap& cm, float alpha, bool weapon = false);
 void SetShaderLight(FRenderState& state, FLevelLocals* Level, float level, float olight);
 void SetFog(FRenderState& state, FLevelLocals* Level, ELightMode lightmode, int lightlevel, int rellight, bool fullbright, const FColormap* cmap, bool isadditive);
+
+// hw_entrypoint.cpp: the sectors the main view's scene processed, for the shadow map's lights (CollectLights); null: none
+void HW_SetShadowMapVisibility(HWDrawInfo *di);

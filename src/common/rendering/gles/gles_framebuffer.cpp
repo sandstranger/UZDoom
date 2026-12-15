@@ -68,8 +68,9 @@ namespace OpenGLESRenderer
 
 	// the dynamic lights' shadow maps (hw_shadowmap_texpath.h)
 	static HWShadowMapTexPath shadowTexPath;
-	static FShaderProgram *shadowTexShader = nullptr;
-	static GLint shadowTexQualityLoc = -1, shadowTexNodesLoc = -1;
+	// [1]: the dirty rows in one instanced draw (RowsVertexShader), [0]: a scissored screen quad per run of rows
+	static FShaderProgram *shadowTexShader[2] = { nullptr, nullptr };
+	static GLint shadowTexQualityLoc[2] = { -1, -1 }, shadowTexNodesLoc[2] = { -1, -1 };
 
 //==========================================================================
 //
@@ -103,8 +104,11 @@ OpenGLFrameBuffer::~OpenGLFrameBuffer()
 	if (mBones != nullptr) delete mBones;
 	mShadowMap.Reset();
 	shadowTexPath.Destroy();
-	delete shadowTexShader;
-	shadowTexShader = nullptr;
+	for (auto &program : shadowTexShader)
+	{
+		delete program;
+		program = nullptr;
+	}
 
 	if (GLRenderer)
 	{
@@ -500,7 +504,8 @@ void OpenGLFrameBuffer::SetSaveBuffers(bool yes)
 
 bool OpenGLFrameBuffer::ShadowMapsSupported()
 {
-	return gles.shadowMaps && (!shadowTexShader || !shadowTexShader->Failed());
+	// (the instanced program failing keeps the shadows: the scissored one takes over)
+	return gles.shadowMaps && (!shadowTexShader[0] || !shadowTexShader[0]->Failed());
 }
 
 //==========================================================================
@@ -531,31 +536,42 @@ void OpenGLFrameBuffer::UpdateShadowMap()
 			if (dirty.Size() > 0)
 			{
 				shadowTexPath.UploadLights(mShadowMap.LightData());
-				if (!shadowTexShader)
+				// the instanced program, or the scissored one (gl_shadowmap_instancing off, or the instanced one failed)
+				auto compile = [](int instanced)
 				{
+					if (shadowTexShader[instanced]) return;
 					// desktop GLSL like the post-process effects (converted to GLSL ES 3.20)
-					shadowTexShader = new FShaderProgram();
-					shadowTexShader->SetDesktopGLSL(true);
-					shadowTexShader->Compile(FShaderProgram::Vertex, "shaders/pp/screenquad.vp", "", 330);
-					shadowTexShader->Compile(FShaderProgram::Fragment, "shaders/pp/shadowmap_tex.fp", "", 330);
-					shadowTexShader->Link("shaders/glsl/shadowmap_tex");
-					if (!shadowTexShader->Failed())
+					auto shader = shadowTexShader[instanced] = new FShaderProgram();
+					shader->SetDesktopGLSL(true);
+					if (instanced) shader->Compile(FShaderProgram::Vertex, "shadowmap_rows.vp", HWShadowMapTexPath::RowsVertexShader, "", 330);
+					else shader->Compile(FShaderProgram::Vertex, "shaders/pp/screenquad.vp", "", 330);
+					shader->Compile(FShaderProgram::Fragment, "shaders/pp/shadowmap_tex.fp", "", 330);
+					shader->Link(instanced ? "shaders/glsl/shadowmap_tex_rows" : "shaders/glsl/shadowmap_tex");
+					if (!shader->Failed())
 					{
-						GLuint program = shadowTexShader->Handle();
+						GLuint program = shader->Handle();
 						glUseProgram(program);
 						glUniform1i(glGetUniformLocation(program, "NodesTex"), 0);
 						glUniform1i(glGetUniformLocation(program, "LinesTex"), 1);
 						glUniform1i(glGetUniformLocation(program, "LightsTex"), 2);
-						shadowTexQualityLoc = glGetUniformLocation(program, "ShadowmapQuality");
-						shadowTexNodesLoc = glGetUniformLocation(program, "NodesCount");
+						shadowTexQualityLoc[instanced] = glGetUniformLocation(program, "ShadowmapQuality");
+						shadowTexNodesLoc[instanced] = glGetUniformLocation(program, "NodesCount");
 					}
+					else if (instanced) Printf(TEXTCOLOR_RED "The instanced shadow map shader failed: one draw per run of rows\n");
 					else Printf(TEXTCOLOR_RED "The shadow map shader failed: dynamic lights cast no shadows\n");
-				}
-				if (!shadowTexShader->Failed())
+				};
+				int instanced = gl_shadowmap_instancing && HWShadowMapTexPath::InstancingAvailable() ? 1 : 0;
+				if (instanced)
 				{
-					shadowTexShader->Bind();
-					glUniform1f(shadowTexQualityLoc, (float)gl_shadowmap_quality);
-					glUniform1i(shadowTexNodesLoc, shadowTexPath.nodesCount);
+					compile(1);
+					if (shadowTexShader[1]->Failed()) instanced = 0;
+				}
+				if (!instanced) compile(0);
+				if (!shadowTexShader[instanced]->Failed())
+				{
+					shadowTexShader[instanced]->Bind();
+					glUniform1f(shadowTexQualityLoc[instanced], (float)gl_shadowmap_quality);
+					glUniform1i(shadowTexNodesLoc[instanced], shadowTexPath.nodesCount);
 					glActiveTexture(GL_TEXTURE0);
 					glBindTexture(GL_TEXTURE_2D, shadowTexPath.nodesTex);
 					glActiveTexture(GL_TEXTURE1);
@@ -564,7 +580,9 @@ void OpenGLFrameBuffer::UpdateShadowMap()
 					glBindTexture(GL_TEXTURE_2D, shadowTexPath.lightsTex);
 					glActiveTexture(GL_TEXTURE0);
 
-					shadowTexPath.DrawRows(dirty, dirty.Size() == (unsigned)IShadowMap::LightsShadowmapped, [] { GLRenderer->RenderScreenQuad(); });
+					shadowTexPath.DrawRows(dirty, dirty.Size() == (unsigned)IShadowMap::LightsShadowmapped, instanced != 0, gles.vao,
+						[] { GLRenderer->RenderScreenQuad(); });
+					IShadowMap::Draws = shadowTexPath.draws;
 
 					const auto& viewport = screen->mScreenViewport;
 					glViewport(viewport.left, viewport.top, viewport.width, viewport.height);

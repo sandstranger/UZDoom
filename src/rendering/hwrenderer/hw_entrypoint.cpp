@@ -59,8 +59,56 @@ void CleanSWDrawer()
 #include "a_lightgroup.h"
 
 
-// The lights that get a row of the shadow map: those whose sphere is in the main view's frustum (when there is one),
-// the nearest first (IShadowMap::EndLights). The others light without shadows (row index 1024).
+// The sectors the main view's scene processed (a subsector of them passed the clipper, the frustum and the occlusion
+// culling), set while the shadow map is updated after that scene was made (HWDrawInfo::DrawScene). Not set: there is
+// no such scene (the backend updates before it, ShadowMapAfterScene) or it has portals that draw scenes of their own
+// (mirrors, line portals, sky boxes, stacked sectors), whose lights are not known yet.
+static TArray<uint8_t> shadowSectorSeen;
+static bool shadowSectorsKnown;
+
+void HW_SetShadowMapVisibility(HWDrawInfo *di)
+{
+	shadowSectorsKnown = false;
+	if (di == nullptr || !gl_shadowmap_cull) return;
+	for (auto portal : di->Portals)
+	{
+		const int type = portal->GetHWPortalType();
+		if (type != HWP_SKY && type != HWP_HORIZON) return;
+	}
+	auto Level = di->Level;
+	shadowSectorSeen.Resize(Level->sectors.Size());
+	memset(shadowSectorSeen.Data(), 0, shadowSectorSeen.Size());
+	for (unsigned i = 0; i < Level->subsectors.Size() && i < di->ss_renderflags.Size(); i++)
+	{
+		if (di->ss_renderflags[i] & SSRF_PROCESSED)
+		{
+			const subsector_t &sub = Level->subsectors[i];
+			if (sub.sector) shadowSectorSeen[sub.sector->Index()] = 1;
+			if (sub.render_sector) shadowSectorSeen[sub.render_sector->Index()] = 1;
+		}
+	}
+	shadowSectorsKnown = true;
+}
+
+// A light reaches a sector the main view's scene processed: its own, one of the sections it touches (flats, the things
+// standing on them) or the sector of a side it touches (walls)
+static bool LightReachesSeenSector(const FDynamicLight *light)
+{
+	if (light->Sector && shadowSectorSeen[light->Sector->Index()]) return true;
+	for (auto section : light->touchlists.flat_tlist)
+	{
+		if (section && section->sector && shadowSectorSeen[section->sector->Index()]) return true;
+	}
+	for (auto side : light->touchlists.wall_tlist)
+	{
+		if (side && side->sector && shadowSectorSeen[side->sector->Index()]) return true;
+	}
+	return false;
+}
+
+// The lights that get a row of the shadow map: those whose sphere is in the main view's frustum (when there is one) and
+// that reach a sector its scene sees (when that is known: gl_shadowmap_cull), the nearest first (IShadowMap::EndLights).
+// The others light without shadows (row index 1024): no surface the view draws is lit by a culled one.
 void CollectLights(FLevelLocals* Level, double ticFrac, const HWFrustum *frustum, const DVector3 &viewpos)
 {
 	IShadowMap* sm = &screen->mShadowMap;
@@ -78,6 +126,11 @@ void CollectLights(FLevelLocals* Level, double ticFrac, const HWFrustum *frustum
 		DVector3 pos(light->iX(ticFrac), light->iY(ticFrac), light->iZ(ticFrac));
 		// (64: room for the eyes' shift in stereo modes)
 		if (frustum && !frustum->SphereVisible((float)pos.X, (float)pos.Y, (float)pos.Z, radius + 64.f)) continue;
+		if (shadowSectorsKnown && !LightReachesSeenSector(light))
+		{
+			IShadowMap::LightsCulled++;
+			continue;
+		}
 		candidates.Push(light);
 		sm->AddLightCandidate(light, (float)pos.X, (float)pos.Y, (float)pos.Z, radius, (float)(pos - viewpos).LengthSquared());
 	}
@@ -100,6 +153,7 @@ void CollectLights(FLevelLocals* Level, double ticFrac, const HWFrustum *frustum
 sector_t* RenderViewpoint(FRenderViewpoint& mainvp, AActor* camera, IntRect* bounds, float fov, float ratio, float fovratio, bool mainview, bool toscreen, bool isSavePic)
 {
 	auto& RenderState = *screen->RenderState();
+	bool shadowMapAfterScene = false;
 
 	R_SetupFrame(mainvp, r_viewwindow, camera);
 
@@ -128,7 +182,11 @@ sector_t* RenderViewpoint(FRenderViewpoint& mainvp, AActor* camera, IntRect* bou
 		screen->mShadowMap.SetCollectLights([=] {	// (the frustum is the closure's copy)
 			CollectLights(camera->Level, mainvp.TicFrac, frustum.valid ? &frustum : nullptr, viewpos);
 		});
-		screen->UpdateShadowMap();
+		// GL and GLES update it after the main view's scene was made (HWDrawInfo::DrawScene): only the lights reaching
+		// what it sees are traced
+		// (stereo eyes see from other places than the first one's scene: frustum only, before the scenes)
+		if (screen->ShadowMapAfterScene() && VRMode::GetVRMode(mainview && toscreen)->mEyeCount == 1) shadowMapAfterScene = true;
+		else screen->UpdateShadowMap();
 	}
 	else
 	{
@@ -164,7 +222,10 @@ sector_t* RenderViewpoint(FRenderViewpoint& mainvp, AActor* camera, IntRect* bou
 		auto di = HWDrawInfo::StartDrawInfo(mainvp.ViewLevel, nullptr, mainvp, nullptr);
 		auto& vp = di->Viewpoint;
 
-		di->Set3DViewport(RenderState);
+		// (the first eye's scene updates the shadow map first and clears its target after it)
+		di->shadowMapPending = shadowMapAfterScene;
+		di->Set3DViewport(RenderState, !shadowMapAfterScene);
+		shadowMapAfterScene = false;
 		di->SetViewArea();
 		auto cm = di->SetFullbrightFlags(mainview ? vp.camera->player : nullptr);
 		float flash = 1.f;

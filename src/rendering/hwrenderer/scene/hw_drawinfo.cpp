@@ -138,6 +138,7 @@ void HWDrawInfo::StartScene(FRenderViewpoint &parentvp, HWViewpointUniforms *uni
 	rClipper->amRadar = true;
 
 	Viewpoint = parentvp;
+	shadowMapPending = false;
 	lightmode = getRealLightmode(Level, true);
 	mFrustum.valid = mFrustum.cullFrustum = mFrustum.cullLights = false;
 	mSubsectorCulled = false;
@@ -985,13 +986,13 @@ void HWDrawInfo::DrawEndScene2D(sector_t * viewsector, FRenderState &state)
 //
 //-----------------------------------------------------------------------------
 
-void HWDrawInfo::Set3DViewport(FRenderState &state)
+void HWDrawInfo::Set3DViewport(FRenderState &state, bool clear)
 {
 	// Always clear all buffers with scissor test disabled.
 	// This is faster on newer hardware because it allows the GPU to skip
 	// reading from slower memory where the full buffers are stored.
 	state.SetScissor(0, 0, -1, -1);
-	state.Clear(CT_Color | CT_Depth | CT_Stencil);
+	if (clear) state.Clear(CT_Color | CT_Depth | CT_Stencil);
 
 	const auto &bounds = screen->mSceneViewport;
 	state.SetViewport(bounds.left, bounds.top, bounds.width, bounds.height);
@@ -1048,6 +1049,20 @@ void HWDrawInfo::DrawScene(int drawmode, bool drawpsprites)
 		CreateScene(false);
 	}
 	auto& RenderState = *screen->RenderState();
+
+	if (shadowMapPending)
+	{
+		// The main view's shadow map, now that its scene is made: only the lights reaching a sector it sees are traced
+		// (CollectLights). Its target is cleared after it: a clear followed by the shadow map's own pass would split the
+		// scene's render pass on a tile based GPU (written out, loaded again).
+		shadowMapPending = false;
+		HW_SetShadowMapVisibility(this);
+		screen->UpdateShadowMap();
+		HW_SetShadowMapVisibility(nullptr);
+		screen->SetSceneRenderTarget(RenderState.GetPassType() == GBUFFER_PASS);
+		RenderState.EnableDrawBuffers(RenderState.GetPassDrawBufferCount(), true);
+		Set3DViewport(RenderState);
+	}
 
 	RenderState.SetDepthMask(true);
 	if (!gl_no_skyclear) portalState.RenderFirstSkyPortal(recursion, this, RenderState);

@@ -38,6 +38,9 @@ public:
 	static cycle_t UpdateCycles;
 	static int LightsProcessed;
 	static int LightsShadowmapped;
+	static int LightsCulled;	// in the frustum, but reaching no sector the main view sees (gl_shadowmap_cull)
+	static int RowsTraced;		// the dirty rows of the update
+	static int Draws;			// the draws that traced them (the texture path)
 
 	bool PerformUpdate();
 	void FinishUpdate()

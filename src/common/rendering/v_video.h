@@ -296,6 +296,9 @@ public:
 	virtual void NextEye(int eyecount) {}
 	virtual void SetSceneRenderTarget(bool useSSAO) {}
 	virtual void UpdateShadowMap() {}
+	// UpdateShadowMap runs after the main view's scene was made, before anything is drawn into its target (cleared only
+	// then): its lights are only those reaching a sector the scene sees (gl_shadowmap_cull)
+	virtual bool ShadowMapAfterScene() { return false; }
 	// dynamic light shadow maps: the storage buffer path by default; the GL renderer on GLES 3.2 and the GLES renderer
 	// have a texture path of their own
 	virtual bool ShadowMapsSupported() { return allowSSBO() && (hwcaps & RFL_SHADER_STORAGE_BUFFER); }

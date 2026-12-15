@@ -151,6 +151,7 @@ namespace OpenGLESRenderer
 		// texelFetch, a unit of their own below the lightmaps' (the material layers have 0-11)
 		bool shadowMaps;
 		int shadowmapUnit;
+		unsigned int vao;		// the vertex array object everything draws with (0 in a GLES 2.0 context)
 		bool textureSwizzle;	// GL_TEXTURE_SWIZZLE_* (GLES 3.0 / desktop GL 3.3)
 		bool syncObjects;		// glFenceSync & co (GLES 3.0 / desktop GL 3.2)
 		bool bufferStorage;		// GL_EXT_buffer_storage, GLES 3.2 mode: persistent mappings (used non-coherent, explicitly flushed)
