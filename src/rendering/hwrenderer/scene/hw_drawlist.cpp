@@ -714,31 +714,39 @@ void HWDrawList::Sort(HWDrawInfo *di)
 //
 //==========================================================================
 
-void HWDrawList::SortWalls()
+// forBatching (draw batching on, hw_batching.cpp): after the texture, what else a batch key holds that walls / flats of
+// one texture tend to differ in - their dynamic light list (the GLES renderer keeps it in the key), their sector
+// (light level, glow and split planes, colour map) - so that the neighbours of a draw can join its batch
+void HWDrawList::SortWalls(bool forBatching)
 {
 	if (drawitems.Size() > 1)
 	{
-		std::sort(drawitems.begin(), drawitems.end(), [this](const HWDrawItem &a, const HWDrawItem &b) -> bool
+		std::sort(drawitems.begin(), drawitems.end(), [this, forBatching](const HWDrawItem &a, const HWDrawItem &b) -> bool
 		{
 			HWWall * w1 = walls[a.index];
 			HWWall * w2 = walls[b.index];
 
 			if (w1->texture != w2->texture) return w1->texture < w2->texture;
-			return (w1->flags & 3) < (w2->flags & 3);
-
+			if ((w1->flags & 3) != (w2->flags & 3) || !forBatching) return (w1->flags & 3) < (w2->flags & 3);
+			if (w1->dynlightindex != w2->dynlightindex) return w1->dynlightindex < w2->dynlightindex;
+			if (w1->frontsector != w2->frontsector) return w1->frontsector < w2->frontsector;
+			return w1->lightlevel < w2->lightlevel;
 		});
 	}
 }
 
-void HWDrawList::SortFlats()
+void HWDrawList::SortFlats(bool forBatching)
 {
 	if (drawitems.Size() > 1)
 	{
-		std::sort(drawitems.begin(), drawitems.end(), [this](const HWDrawItem &a, const HWDrawItem &b)
+		std::sort(drawitems.begin(), drawitems.end(), [this, forBatching](const HWDrawItem &a, const HWDrawItem &b)
 		{
 			HWFlat * w1 = flats[a.index];
 			HWFlat* w2 = flats[b.index];
-			return w1->texture < w2->texture;
+			if (w1->texture != w2->texture || !forBatching) return w1->texture < w2->texture;
+			if (w1->dynlightindex != w2->dynlightindex) return w1->dynlightindex < w2->dynlightindex;
+			if (w1->sector != w2->sector) return w1->sector < w2->sector;
+			return w1->lightlevel < w2->lightlevel;
 		});
 	}
 }
@@ -846,7 +854,10 @@ void HWDrawList::DrawWalls(HWDrawInfo *di, FRenderState &state, bool translucent
 {
 	HWWallDispatcher dis(di);
 	RenderWall.Clock();
-	state.BeginBatchScope(BS_Ordered);
+	// Opaque walls are depth tested without blending: their batchable draws may be regrouped (up to the open batches of
+	// an unordered scope; a draw that is not batched, or a depth / stencil change, flushes them first). Translucent
+	// ones keep their order.
+	state.BeginBatchScope(translucent ? BS_Ordered : BS_Unordered);
 	for (auto &item : drawitems)
 	{
 		walls[item.index]->DrawWall(&dis, state, translucent);
@@ -863,7 +874,8 @@ void HWDrawList::DrawWalls(HWDrawInfo *di, FRenderState &state, bool translucent
 void HWDrawList::DrawFlats(HWDrawInfo *di, FRenderState &state, bool translucent)
 {
 	RenderFlat.Clock();
-	state.BeginBatchScope(BS_Ordered);
+	// (as DrawWalls)
+	state.BeginBatchScope(translucent ? BS_Ordered : BS_Unordered);
 	for (unsigned i = 0; i<drawitems.Size(); i++)
 	{
 		flats[drawitems[i].index]->DrawFlat(di, state, translucent);

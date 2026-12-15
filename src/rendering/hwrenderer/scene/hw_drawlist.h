@@ -109,8 +109,8 @@ public:
 	HWFlat *NewFlat();
 	HWSprite *NewSprite();
 	void Reset();
-	void SortWalls();
-	void SortFlats();
+	void SortWalls(bool forBatching = false);
+	void SortFlats(bool forBatching = false);
 
 
 	void MakeSortList();

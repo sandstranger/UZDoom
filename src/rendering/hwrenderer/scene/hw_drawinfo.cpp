@@ -23,6 +23,7 @@
 #include "hw_fakeflat.h"
 #include "hw_portal.h"
 #include "hw_renderstate.h"
+#include "hw_batching.h"
 #include "hw_drawinfo.h"
 #include "po_man.h"
 #include "models.h"
@@ -548,13 +549,16 @@ void HWDrawInfo::RenderScene(FRenderState &state)
 	state.EnableFog(true);
 	state.SetRenderStyle(STYLE_Source);
 
-	if (gl_sort_textures)
+	// sorted by texture on request, and always for the draw batching: in the order the scene's walk made them, the
+	// neighbours of a draw seldom share its texture, nearly every batch held one draw
+	const bool batching = BatchingEnabled();
+	if (gl_sort_textures || batching)
 	{
-		drawlists[GLDL_PLAINWALLS].SortWalls();
-		drawlists[GLDL_PLAINFLATS].SortFlats();
-		drawlists[GLDL_MASKEDWALLS].SortWalls();
-		drawlists[GLDL_MASKEDFLATS].SortFlats();
-		drawlists[GLDL_MASKEDWALLSOFS].SortWalls();
+		drawlists[GLDL_PLAINWALLS].SortWalls(batching);
+		drawlists[GLDL_PLAINFLATS].SortFlats(batching);
+		drawlists[GLDL_MASKEDWALLS].SortWalls(batching);
+		drawlists[GLDL_MASKEDFLATS].SortFlats(batching);
+		drawlists[GLDL_MASKEDWALLSOFS].SortWalls(batching);
 	}
 
 	// Part 1: solid geometry. This is set up so that there are no transparent parts
