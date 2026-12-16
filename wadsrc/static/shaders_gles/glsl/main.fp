@@ -662,6 +662,68 @@ float spotLightAttenuation(vec4 lightpos, vec3 spotdir, float lightCosInnerAngle
 	return smoothstep(lightCosOuterAngle, lightCosInnerAngle, cosDir);
 }
 
+// The light at lights[i] for this pixel: how much of it gets here before the angle to the surface and the shadow, and
+// the direction to it. Most of a surface's lights do not reach most of its pixels: for those only the first of the
+// light's four vectors is read, and nothing has to be normalized.
+float lightReach(int i, out vec3 lightdir)
+{
+	vec4 lightpos = lights[i];
+	vec3 tolight = (lightpos.xyz - pixelpos.xyz) / lightpos.w;	// in parts of its radius: the square fits every precision
+	float distsquare = dot(tolight, tolight);
+	lightdir = vec3(0.0);
+	if (distsquare >= 1.0)
+		return 0.0;
+
+	float invdist = inversesqrt(max(distsquare, 1.0e-6));
+	lightdir = tolight * invdist;
+	float attenuation = clamp(1.0 - distsquare * invdist, 0.0, 1.0);
+
+#if (DEF_HAS_SPOTLIGHT == 1) // Only perform test below if there are ANY spot lights on this surface.
+	vec4 lightspot = lights[i+2];
+	if (lightspot.w == 1.0)
+	{
+		vec4 angles = lights[i+3];
+		attenuation *= smoothstep(angles.y, angles.x, dot(lightdir, lightspot.xyz));
+	}
+#endif
+	return attenuation;
+}
+
+#if (DEF_LIGHT_GRID == 1)
+//===========================================================================
+//
+// The light grid of a surface with many lights (FDynLightData::BuildGrid): after the lights, the two vectors that turn
+// a position into its cell of 8 x 8, then every cell's lights, a bit a light, 16 to a number
+//
+//===========================================================================
+
+#if defined(GL_ES) || __VERSION__ >= 400
+#define LOWEST_BIT(v) findLSB(v)
+#else
+#define LOWEST_BIT(v) int(log2(float((v) & (~(v) + 1u))) + 0.5)
+#endif
+
+// where the numbers of this pixel's cell start, counted in the floats of lights[]
+int lightGridCell(int grid, int lightcount)
+{
+	vec4 position = vec4(pixelpos.xyz, 1.0);
+	int across = int(clamp(dot(lights[grid], position), 0.0, 7.0));
+	int along = int(clamp(dot(lights[grid + 1], position), 0.0, 7.0));
+	int words = lightcount <= 32 ? 2 : (lightcount <= 64 ? 4 : 8);
+	return (grid + 2) * 4 + (along * 8 + across) * words;
+}
+
+uint lightGridBits(int number)
+{
+	return uint(lights[number >> 2][number & 3]);
+}
+
+// The body that follows runs for the lights of this pixel's cell in their order, LIGHT_OF_CELL(first) as the index of the
+// loops over all of them. first: the first light's vector, end: the one after the last light's (the grid's first)
+#define FOR_LIGHTS_OF_CELL(first, end) for (int lgword = 0, lgnumber = lightGridCell((end), ((end) - (first)) / 4); lgword * 64 < (end) - (first); lgword++, lgnumber++) for (uint lgbits = lightGridBits(lgnumber); lgbits != 0u; lgbits &= lgbits - 1u)
+#define LIGHT_OF_CELL(first) ((first) + (lgword * 16 + LOWEST_BIT(lgbits)) * 4)
+#endif
+
 #if defined(NORMALMAP) && __VERSION__ >= 300 && VARYING_NORMAL
 //===========================================================================
 //

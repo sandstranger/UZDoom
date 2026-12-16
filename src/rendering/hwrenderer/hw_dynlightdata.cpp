@@ -40,6 +40,88 @@ CVAR (Bool, gl_light_particles, true, CVAR_ARCHIVE | CVAR_GLOBALCONFIG);
 
 //==========================================================================
 //
+// The direction a spot light comes from (against its beam), x, height, y
+//
+//==========================================================================
+static FVector3 SpotDirection(FDynamicLight *light, double ticFrac)
+{
+	DAngle negPitch = -light->Pitch;
+	DAngle Angle = light->Yaw;
+
+	if (g_SelacoMode && light->target)
+	{
+		// (Selaco)
+		// @Cockatrice - If this light is attached to the current player, instead of interpolating the light we will use the direct view values of the player
+		if (light->target->player && light->target->player == &players[consoleplayer]) {
+			Angle = r_viewpoint.Angles.Yaw;
+			negPitch = -r_viewpoint.Angles.Pitch;
+		}
+		// @Cockatrice - Hack alert, this is a special case for spotlights attached to actors parented to the player
+		// This is to prevent "laggy" flashlights that don't follow the camera perfectly
+		else if (light->target->master && light->target->master->player == &players[consoleplayer]) {
+			Angle = r_viewpoint.Angles.Yaw;
+			negPitch = -r_viewpoint.Angles.Pitch;
+		}
+		else {
+			Angle = light->target->PrevAngles.Yaw + deltaangle(light->target->PrevAngles.Yaw, light->target->Angles.Yaw) * ticFrac;
+			// @Cockatrice - Interpolate pitch if the pitch is the same as the actors
+			// This could sometimes result in a jitter if the sprite is rotating and passes through the exact explicit value that is set
+			// but frequency should be rare
+			negPitch = light->Pitch == light->target->Angles.Pitch ? -(light->target->PrevAngles.Pitch + deltaangle(light->target->PrevAngles.Pitch, light->target->Angles.Pitch) * ticFrac)
+				: (-light->Pitch);
+		}
+	}
+
+	double xzLen = negPitch.FastCos();
+	return FVector3(float(-Angle.FastCos() * xzLen), float(-negPitch.FastSin()), float(-Angle.FastSin() * xzLen));
+}
+
+//==========================================================================
+//
+// Whether a light reaches a rectangle that holds a surface (a wall's from its lowest to its highest point, a level flat's
+// section): the lights' loop runs for every pixel of the surface, so each light on its list that reaches none of them
+// costs a read of its data and a test in all of them, more than anything else here does.
+//
+// origin: a corner, du and dv: the unit directions along the sides (x, height, y), from 0 to ulen and from vmin to vmax.
+// The sphere against the rectangle exactly; a spot's cone against the sphere around the part its radius reaches.
+//
+//==========================================================================
+bool LightReachesRect(FDynamicLight *light, int group, double ticFrac, const FVector3 &origin, const FVector3 &du, float ulen, const FVector3 &dv, float vmin, float vmax)
+{
+	// (Selaco: light positions are interpolated, as in AddLightToList)
+	const DVector3 p = g_SelacoMode ? light->PosRelative(group, ticFrac) : light->PosRelative(group);
+	const FVector3 pos((float)p.X, (float)p.Z, (float)p.Y);
+	const float radius = light->GetRadius() + 0.1f;	// (room for rounding)
+
+	const FVector3 rel = pos - origin;
+	const float u = rel | du, v = rel | dv;
+	const float dist = rel | (du ^ dv);
+	const float outu = max(max(-u, u - ulen), 0.f), outv = max(max(vmin - v, v - vmax), 0.f);
+	const float reach2 = radius * radius - dist * dist;
+	if (outu * outu + outv * outv > reach2) return false;
+
+	if (light->IsSpot())
+	{
+		const float cosOuter = (float)light->pSpotOuterAngle->FastCos();
+		if (cosOuter > 0.01f)
+		{
+			const float reach = sqrtf(reach2);
+			const float u0 = max(0.f, u - reach), u1 = min(ulen, u + reach);
+			const float v0 = max(vmin, v - reach), v1 = min(vmax, v + reach);
+			const float hu = (u1 - u0) * 0.5f, hv = (v1 - v0) * 0.5f;
+			const float around = sqrtf(hu * hu + hv * hv) + 1.f;
+			const FVector3 middle = origin + du * (u0 + hu) + dv * (v0 + hv) - pos;
+			const float along = -(middle | SpotDirection(light, ticFrac));
+			const float aside = sqrtf(max((middle | middle) - along * along, 0.f));
+			const float sinOuter = sqrtf(max(1.f - cosOuter * cosOuter, 0.f));
+			if (aside * cosOuter - along * sinOuter > around || along < -around) return false;
+		}
+	}
+	return true;
+}
+
+//==========================================================================
+//
 // Sets up the parameters to render one dynamic light onto one plane
 //
 //==========================================================================
@@ -127,37 +209,10 @@ void AddLightToList(FDynLightData &dld, int group, FDynamicLight * light, bool f
 		spotInnerAngle = (float)light->pSpotInnerAngle->FastCos();
 		spotOuterAngle = (float)light->pSpotOuterAngle->FastCos();
 
-		DAngle negPitch = -light->Pitch;
-		DAngle Angle = light->Yaw;
-
-		if (g_SelacoMode && light->target)
-		{
-			// (Selaco)
-			// @Cockatrice - If this light is attached to the current player, instead of interpolating the light we will use the direct view values of the player
-			if (light->target->player && light->target->player == &players[consoleplayer]) {
-				Angle = r_viewpoint.Angles.Yaw;
-				negPitch = -r_viewpoint.Angles.Pitch;
-			}
-			// @Cockatrice - Hack alert, this is a special case for spotlights attached to actors parented to the player
-			// This is to prevent "laggy" flashlights that don't follow the camera perfectly
-			else if (light->target->master && light->target->master->player == &players[consoleplayer]) {
-				Angle = r_viewpoint.Angles.Yaw;
-				negPitch = -r_viewpoint.Angles.Pitch;
-			}
-			else {
-				Angle = light->target->PrevAngles.Yaw + deltaangle(light->target->PrevAngles.Yaw, light->target->Angles.Yaw) * ticFrac;
-				// @Cockatrice - Interpolate pitch if the pitch is the same as the actors
-				// This could sometimes result in a jitter if the sprite is rotating and passes through the exact explicit value that is set
-				// but frequency should be rare
-				negPitch = light->Pitch == light->target->Angles.Pitch ? -(light->target->PrevAngles.Pitch + deltaangle(light->target->PrevAngles.Pitch, light->target->Angles.Pitch) * ticFrac)
-					: (-light->Pitch);
-			}
-		}
-
-		double xzLen = negPitch.FastCos();
-		spotDirX = float(-Angle.FastCos() * xzLen);
-		spotDirY = float(-negPitch.FastSin());
-		spotDirZ = float(-Angle.FastSin() * xzLen);
+		const FVector3 dir = SpotDirection(light, ticFrac);
+		spotDirX = dir.X;
+		spotDirY = dir.Y;
+		spotDirZ = dir.Z;
 	}
 
 	float *data = &dld.arrays[i][dld.arrays[i].Reserve(16)];

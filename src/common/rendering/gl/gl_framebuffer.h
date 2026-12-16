@@ -188,6 +188,7 @@ public:
 	void Update() override;
 
 	void AmbientOccludeScene(float m5) override;
+	bool GBufferEndsWithSSAO() override;
 	bool SceneDataMultisampled() override;
 	int SceneSampleCount() override;
 	void FirstEye() override;

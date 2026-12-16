@@ -72,10 +72,38 @@ float quadraticDistanceAttenuation(vec4 lightpos)
 	return attenuation;
 }
 
-float linearDistanceAttenuation(vec4 lightpos)
+// Cook-Torrance BRDF of the light at lights[i]
+vec3 lightContributionPBR(int i, vec3 N, vec3 V, vec3 albedo, vec3 F0, float metallic, float roughness)
 {
-	float lightdistance = distance(lightpos.xyz, pixelpos.xyz);
-	return clamp((lightpos.w - lightdistance) / lightpos.w, 0.0, 1.0);
+	vec3 L;
+	float attenuation = lightReach(i, L);
+	if (attenuation <= 0.0)
+		return vec3(0.0); // Early out lights touching surface but not this fragment
+
+	vec4 lightcolor = lights[i+1];
+	if (lightcolor.a < 0.0)
+		attenuation *= clamp(dot(N, L), 0.0, 1.0); // Sign bit is the attenuated light flag
+
+	if (attenuation <= 0.0)
+		return vec3(0.0);
+
+	attenuation *= shadowAttenuation(lights[i], lightcolor.a);
+
+	vec3 H = normalize(V + L);
+	vec3 radiance = lightcolor.rgb * attenuation;
+
+	float NDF = DistributionGGX(N, H, roughness);
+	float G = GeometrySmith(N, V, L, roughness);
+	vec3 F = fresnelSchlick(clamp(dot(H, V), 0.0, 1.0), F0);
+
+	vec3 kS = F;
+	vec3 kD = (vec3(1.0) - kS) * (1.0 - metallic);
+
+	vec3 nominator = NDF * G * F;
+	float denominator = 4.0 * clamp(dot(N, V), 0.0, 1.0) * clamp(dot(N, L), 0.0, 1.0);
+	vec3 specular = nominator / max(denominator, 0.001);
+
+	return (kD * albedo / PI + specular) * radiance;
 }
 
 vec3 ProcessMaterialLight(Material material, vec3 ambientLight)
@@ -98,88 +126,30 @@ vec3 ProcessMaterialLight(Material material, vec3 ambientLight)
 
 	if (uLightIndex >= 0)
 	{
-		ivec4 lightRange = CLAMP_LIGHT_RANGE(ivec4(lights[uLightIndex]) + ivec4(uLightIndex + 1));
-		if (lightRange.z > lightRange.x)
+		vec4 header = lights[uLightIndex];
+		ivec4 lightRange = CLAMP_LIGHT_RANGE(ivec4(header) + ivec4(uLightIndex + 1));
+		if (header.x > 0.0)
 		{
-			//
+			// many lights: those of this part of the surface
+			FOR_LIGHTS_OF_CELL(lightRange.x, lightRange.w)
+			{
+				int i = LIGHT_OF_CELL(lightRange.x);
+				if (i < lightRange.y) Lo += lightContributionPBR(i, N, V, albedo, F0, metallic, roughness);
+				else if (i < lightRange.z) Lo -= lightContributionPBR(i, N, V, albedo, F0, metallic, roughness);
+			}
+		}
+		else
+		{
 			// modulated lights
-			//
 			for(int i=lightRange.x; i<lightRange.y; i+=4)
 			{
-				vec4 lightpos = lights[i];
-				vec4 lightcolor = lights[i+1];
-				vec4 lightspot1 = lights[i+2];
-				vec4 lightspot2 = lights[i+3];
-
-				vec3 L = normalize(lightpos.xyz - worldpos);
-				vec3 H = normalize(V + L);
-
-				float attenuation = linearDistanceAttenuation(lightpos);
-				if (lightspot1.w == 1.0)
-					attenuation *= spotLightAttenuation(lightpos, lightspot1.xyz, lightspot2.x, lightspot2.y);
-				if (lightcolor.a < 0.0)
-					attenuation *= clamp(dot(N, L), 0.0, 1.0); // Sign bit is the attenuated light flag
-
-				if (attenuation > 0.0)
-				{
-					attenuation *= shadowAttenuation(lightpos, lightcolor.a);
-
-					vec3 radiance = lightcolor.rgb * attenuation;
-
-					// cook-torrance brdf
-					float NDF = DistributionGGX(N, H, roughness);
-					float G = GeometrySmith(N, V, L, roughness);
-					vec3 F = fresnelSchlick(clamp(dot(H, V), 0.0, 1.0), F0);
-
-					vec3 kS = F;
-					vec3 kD = (vec3(1.0) - kS) * (1.0 - metallic);
-
-					vec3 nominator = NDF * G * F;
-					float denominator = 4.0 * clamp(dot(N, V), 0.0, 1.0) * clamp(dot(N, L), 0.0, 1.0);
-					vec3 specular = nominator / max(denominator, 0.001);
-
-					Lo += (kD * albedo / PI + specular) * radiance;
-				}
+				Lo += lightContributionPBR(i, N, V, albedo, F0, metallic, roughness);
 			}
-			//
+
 			// subtractive lights
-			//
 			for(int i=lightRange.y; i<lightRange.z; i+=4)
 			{
-				vec4 lightpos = lights[i];
-				vec4 lightcolor = lights[i+1];
-				vec4 lightspot1 = lights[i+2];
-				vec4 lightspot2 = lights[i+3];
-
-				vec3 L = normalize(lightpos.xyz - worldpos);
-				vec3 H = normalize(V + L);
-
-				float attenuation = linearDistanceAttenuation(lightpos);
-				if (lightspot1.w == 1.0)
-					attenuation *= spotLightAttenuation(lightpos, lightspot1.xyz, lightspot2.x, lightspot2.y);
-				if (lightcolor.a < 0.0)
-					attenuation *= clamp(dot(N, L), 0.0, 1.0); // Sign bit is the attenuated light flag
-
-				if (attenuation > 0.0)
-				{
-					attenuation *= shadowAttenuation(lightpos, lightcolor.a);
-
-					vec3 radiance = lightcolor.rgb * attenuation;
-
-					// cook-torrance brdf
-					float NDF = DistributionGGX(N, H, roughness);
-					float G = GeometrySmith(N, V, L, roughness);
-					vec3 F = fresnelSchlick(clamp(dot(H, V), 0.0, 1.0), F0);
-
-					vec3 kS = F;
-					vec3 kD = (vec3(1.0) - kS) * (1.0 - metallic);
-
-					vec3 nominator = NDF * G * F;
-					float denominator = 4.0 * clamp(dot(N, V), 0.0, 1.0) * clamp(dot(N, L), 0.0, 1.0);
-					vec3 specular = nominator / max(denominator, 0.001);
-
-					Lo -= (kD * albedo / PI + specular) * radiance;
-				}
+				Lo -= lightContributionPBR(i, N, V, albedo, F0, metallic, roughness);
 			}
 		}
 	}

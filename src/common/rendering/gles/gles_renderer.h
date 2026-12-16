@@ -101,9 +101,10 @@ public:
 	// pixel where it is (framebuffer fetch); false when it drew nothing
 	bool ColorMapWindowInPlace();
 	// how much of the frame about to be drawn can go into the window (BeginFrame): 2 all of it, 1 the last pass of its
-	// post process and what follows it (the window tail), 0 nothing
+	// post process and what follows it (the window tail), 3 the menu's blur and what follows it, 0 nothing
 	int WindowOutputWanted();
 	bool mWindowTailWanted = false;	// this frame's post process may end in the window (PPRenderState::FinalOutputToWindow)
+	bool mWindowBlurWanted = false;	// the menu's blur may
 	bool mForceFrameTarget = false;	// the frame a wipe starts in: its end screen is read from the scene texture
 	int mFramesSinceTarget = 0;
 	unsigned int mFetchPresentProgram = 0;	// ColorMapWindowInPlace's

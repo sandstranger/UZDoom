@@ -29,6 +29,8 @@
 #include "gles_postprocessstate.h"
 #include "gles_shaderprogram.h"
 #include "gles_buffers.h"
+#include "hwrenderer/postprocessing/hw_postprocess_cvars.h"
+#include "hwrenderer/postprocessing/hw_tilemaps.h"
 
 #include <random>
 
@@ -550,7 +552,15 @@ static bool UseMSRTT()
 		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, mResolveFB.handle);
 		typedef void (APIENTRY *BLITFB)(GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum);
 		((BLITFB)gles.pBlitFramebuffer)(0, 0, mWidth, mHeight, 0, 0, mWidth, mHeight, GL_COLOR_BUFFER_BIT, GL_NEAREST);	// core, or ANGLE/NV
-		glBindFramebuffer(GL_FRAMEBUFFER, fb);
+		// The samples are not needed any more: a tiler does not write them out. What the frame draws from now on goes
+		// into the resolved image, through its own frame buffer (BindCurrentFB).
+		if (gles.invalidateFramebuffer)
+		{
+			static const GLenum attachments[] = { GL_COLOR_ATTACHMENT0, GL_DEPTH_ATTACHMENT, GL_STENCIL_ATTACHMENT };
+			glInvalidateFramebuffer(GL_READ_FRAMEBUFFER, 3, attachments);
+			mSceneFBCurrent = false;
+		}
+		glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)fb == mSceneFB.handle && !mSceneFBCurrent ? PipelineFB(0).handle : fb);
 		mResolvePending = false;
 		rtStatsGLES.resolves++;
 	}
@@ -695,8 +705,9 @@ static bool UseMSRTT()
 			case GL_R16F:	if (!gles.colorbuffer16f) format = GL_R8; break;
 			case GL_RG16F:	if (!gles.colorbuffer16f) format = GL_RG8; break;
 			case GL_RGBA16F:	if (!gles.colorbuffer16f) format = GL_RGBA8; break;
-			// 32-bit float render targets cannot be blended (EXT_float_blend): half float is plenty here
-			case GL_R32F:	format = gles.colorbuffer16f ? GL_R16F : GL_R8; break;
+			// 32-bit float render targets cannot be blended (EXT_float_blend): half float, but for the passes that do
+			// not blend (gl_tilepost)
+			case GL_R32F:	if (!gles.colorbuffer32f || !gl_tilepost) format = gles.colorbuffer16f ? GL_R16F : GL_R8; break;
 			case GL_RG32F:	format = gles.colorbuffer16f ? GL_RG16F : GL_RG8; break;
 			case GL_R11F_G11F_B10F:	if (!gles.colorbuffer32f) format = gles.colorbuffer16f ? GL_RGBA16F : GL_RGBA8; break;
 			default: break;
@@ -773,6 +784,20 @@ static bool UseMSRTT()
 			glInvalidateFramebuffer(GL_FRAMEBUFFER, count, attachments);
 		else if (gles.pDiscardFramebuffer)
 			((DISCARDFB)gles.pDiscardFramebuffer)(GL_FRAMEBUFFER, count, attachments);
+	}
+
+	void FGLRenderBuffers::InvalidateBoundDepth()
+	{
+		if (!gles.invalidateFramebuffer && !gles.pDiscardFramebuffer) return;
+		GLint fb = 0;
+		glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fb);
+		if (fb == 0) return;
+		bool ours = mSceneFB && (GLint)mSceneFB.handle == fb;
+		for (auto &pfb : mPipelineFB)
+			if (pfb && mPipelineDepthStencilBuf && (GLint)pfb.handle == fb) ours = true;
+		if (!ours) return;
+		static const GLenum attachments[] = { GL_DEPTH_ATTACHMENT, GL_STENCIL_ATTACHMENT };
+		Discard(2, attachments);
 	}
 
 	void FGLRenderBuffers::InvalidateSceneDepth()
@@ -1060,6 +1085,9 @@ static bool UseMSRTT()
 		if (mCurrentPipelineTexture == 0)
 		{
 			ResolveScene();
+			// render-to-texture MSAA resolved the samples as its pass ended: drawing on through that frame buffer
+			// would spread the image over the samples again
+			if (mMSAAMode == MSAA_RenderToTexture && gl_tilepost) mSceneFBCurrent = false;
 			mSceneTex.Bind(index, filter, wrap);
 		}
 		else
@@ -1246,9 +1274,70 @@ static bool UseMSRTT()
 		return static_cast<FShaderProgram*>(shader->Backend.get());
 	}
 
+	static TilePixelMaps tilePixelMaps;
+
+	GLPPRenderState::GLPPRenderState(FGLRenderBuffers *buffers) : buffers(buffers)
+	{
+		TilePasses = gles.glesMode == GLES_MODE_GLES3 && gl_tilepost;
+		InPlaceMaps = TilePasses && MapsAvailable();
+	}
+
+	bool GLPPRenderState::MapsAvailable()
+	{
+		return gles.glesMode == GLES_MODE_GLES3 && gles.framebufferFetch != 0 && !tilePixelMaps.Failed();
+	}
+
+	void GLPPRenderState::ClearMaps()
+	{
+		tilePixelMaps.Clear();
+	}
+
+	//==========================================================================
+	//
+	// A color map over the current image, in the render pass that is drawing it
+	// (the window's, the scene's or a pipeline frame buffer's)
+	//
+	//==========================================================================
+
+	bool GLPPRenderState::MapInPlace(PPPixelMap map, const ColormapUniforms *colormap, PPTexture *palette)
+	{
+		// every sample would be read and mapped by itself: the effect's own pass reads the resolved image
+		if (buffers->CurrentFBMultisampled()) return false;
+
+		FGLPostProcessState savedState;
+		if (!tilePixelMaps.Use(map, gles.framebufferFetch))
+		{
+			InPlaceMaps = false;
+			return false;
+		}
+		if (palette)
+		{
+			savedState.SaveTextureBindings(TilePixelMaps::PaletteUnit + 1);
+			GetGLTexture(palette)->Tex.Bind(TilePixelMaps::PaletteUnit, GL_NEAREST, GL_CLAMP_TO_EDGE);
+		}
+		if (colormap) tilePixelMaps.SetColormap(*colormap);
+
+		buffers->BindCurrentFB();
+		Viewport = screen->mScreenViewport;
+		glViewport(Viewport.left, Viewport.top, Viewport.width, Viewport.height);
+		glDisable(GL_BLEND);
+		glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+		if (gles.framebufferFetch == 2)
+		{
+			// non-coherent: what the pass drew so far, visible to the read
+			typedef void (APIENTRY *FETCHBARRIER)(void);
+			((FETCHBARRIER)gles.pFramebufferFetchBarrier)();
+		}
+		GLRenderer->RenderScreenQuad();
+		return true;
+	}
+
 	void GLPPRenderState::Draw()
 	{
 		FGLPostProcessState savedState;
+
+		// The scene's depth is done once the effects begin: a tiler drops it with the frame buffer the first pass leaves.
+		if (TilePasses && !KeepSceneDepth) buffers->InvalidateBoundDepth();
 
 		auto shader = GetGLShader(Shader);
 		if (shader->Failed())

@@ -53,6 +53,10 @@ public:
 	//explicit operator bool() const { return mProgram != 0; }
 
 	std::unique_ptr<IDataBuffer> Uniforms;
+	// the post process: what the buffer holds (uploaded again only when it changes), and the uniforms outside of it
+	TArray<uint8_t> UniformData;
+	GLint TimeDeltaLoc = -1, TimeLoc = -1, TimeGameLoc = -1;
+	bool TimeLocsKnown = false;
 
 private:
 	FShaderProgram(const FShaderProgram &) = delete;

@@ -116,6 +116,8 @@ bool FGLRenderState::ApplyShader()
 	int totalLights = 0;
 
 	flavour.hasSpotLight = false;
+	const float *lightGridPtr = nullptr;	// the surface's light grid (FDynLightData::BuildGrid), for listedLights lights
+	int listedLights = 0;
 
 	if (mLightIndex >= 0)
 	{
@@ -138,6 +140,14 @@ bool FGLRenderState::ApplyShader()
 			addLights = gles.maxlights - modLights - subLights;
 
 		totalLights = modLights + subLights + addLights;
+
+		// The grid follows the lights of the list, all of them
+		if (lightPtr[0] > 0.f && gles.lightGrid)
+		{
+			listedLights = int(lightPtr[3]) / LIGHT_VEC4_NUM;
+			lightGridPtr = lightPtr + 4 + int(lightPtr[3]) * 4;
+			flavour.lightGrid = true;
+		}
 
 		// Skip passed the first 4 floats so the upload below only contains light data
 		lightPtr += 4;
@@ -380,7 +390,26 @@ bool FGLRenderState::ApplyShader()
 		if (totalVectors > (int)gles.numlightvectors)
 			totalVectors = gles.numlightvectors;
 
-		glUniform4fv(activeShader->cur->lights_index, totalVectors, lightPtr);
+		if (lightGridPtr)
+		{
+			// The lights used and, where they end (uLightRange.w), the grid: its two vectors, then the cells with the
+			// numbers for as many lights
+			static TArray<float> vectors;
+			const int words = FDynLightData::GridWords(totalLights), listedWords = FDynLightData::GridWords(listedLights);
+			const int gridVectors = FDynLightData::GridVectors(totalLights);
+			vectors.Resize((totalVectors + gridVectors) * 4);
+			float *to = vectors.Data();
+			memcpy(to, lightPtr, totalVectors * 4 * sizeof(float));
+			to += totalVectors * 4;
+			memcpy(to, lightGridPtr, 8 * sizeof(float));
+			for (int cell = 0; cell < FDynLightData::GridCells * FDynLightData::GridCells; cell++)
+				memcpy(to + 8 + cell * words, lightGridPtr + 8 + cell * listedWords, words * sizeof(float));
+			glUniform4fv(activeShader->cur->lights_index, totalVectors + gridVectors, vectors.Data());
+		}
+		else
+		{
+			glUniform4fv(activeShader->cur->lights_index, totalVectors, lightPtr);
+		}
 
 		int range[4] = { 0,
 			modLights * LIGHT_VEC4_NUM,

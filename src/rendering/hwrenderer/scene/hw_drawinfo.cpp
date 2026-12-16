@@ -1075,6 +1075,24 @@ void HWDrawInfo::DrawScene(int drawmode, bool drawpsprites)
 
 	if (applySSAO && RenderState.GetPassType() == GBUFFER_PASS)
 	{
+		if (drawmode == DM_MAINVIEW && screen->GBufferEndsWithSSAO())
+		{
+			// The portals' scenes come after it: those that get an occlusion of their own need the G-buffer too.
+			// (a plain sky has no scene)
+			bool portals = false;
+			if (ssao_portals_available > 0)
+			{
+				for (auto p : Portals)
+				{
+					if (p->lines.Size() > 0 && p->GetHWPortalType() != HWP_SKY) portals = true;
+				}
+			}
+			if (!portals)
+			{
+				RenderState.EnableDrawBuffers(1);
+				RenderState.SetPassType(NORMAL_PASS);
+			}
+		}
 		screen->AmbientOccludeScene(VPUniforms.ProjectionMatrix.get()[5]);
 		screen->mViewpoints->Bind(RenderState, vpIndex);
 	}

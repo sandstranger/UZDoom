@@ -487,5 +487,6 @@ extern const float LARGE_VALUE;
 struct FDynLightData;
 struct FDynamicLight;
 bool GetLight(FDynLightData& dld, int group, Plane& p, FDynamicLight* light, bool checkside, double ticFrac);
+bool LightReachesRect(FDynamicLight *light, int group, double ticFrac, const FVector3 &origin, const FVector3 &du, float ulen, const FVector3 &dv, float vmin, float vmax);
 void AddLightToList(FDynLightData &dld, int group, FDynamicLight* light, bool forceAttenuate, double ticFrac);
 void SetSplitPlanes(FRenderState& state, const secplane_t& top, const secplane_t& bottom);

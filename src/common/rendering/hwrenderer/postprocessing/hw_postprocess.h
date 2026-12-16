@@ -56,6 +56,11 @@ enum class ETonemapMode : uint8_t
 
 enum class PPFilterMode { Nearest, Linear };
 enum class PPWrapMode { Clamp, Repeat };
+
+// Maps of one pixel's colors to others: a backend that reads the pixel it draws (framebuffer fetch) draws them over the
+// current image, in the render pass that made it, instead of reading it in a pass of their own (PPRenderState::MapInPlace)
+enum class PPPixelMap { Colormap, Uncharted2, HejlDawson, Reinhard, Linear, Palette, Luma, NumMaps };
+
 enum class PPTextureType { CurrentPipelineTexture, NextPipelineTexture, PPTexture, SceneColor, SceneFog, SceneNormal, SceneDepth, SwapChain, ShadowMap };
 
 class PPTextureInput
@@ -135,6 +140,7 @@ public:
 		BlendMode = PPBlendMode();
 		Output = PPOutput();
 		ShadowMapBuffers = false;
+		WriteDepth = false;
 	}
 
 	void SetInputTexture(int index, PPTexture *texture, PPFilterMode filter = PPFilterMode::Nearest, PPWrapMode wrap = PPWrapMode::Clamp)
@@ -239,6 +245,17 @@ public:
 			SetOutputNext();
 		}
 	}
+
+	// Made for tile based GPUs (the OpenGL ES backends, gl_tilepost): every pass costs a write of its whole target out of
+	// the tile memory and a read of it by the next one, so the chains run in fewer passes that do more each.
+	bool TilePasses = false;
+	// MapInPlace draws (TilePasses with framebuffer fetch). False from it: nothing was drawn, the effect needs its pass.
+	bool InPlaceMaps = false;
+	virtual bool MapInPlace(PPPixelMap map, const struct ColormapUniforms *colormap = nullptr, PPTexture *palette = nullptr) { return false; }
+	// The pass writes gl_FragDepth (the ambient occlusion's pass into the window).
+	bool WriteDepth = false;
+	// The scene goes on after these passes (the ambient occlusion): its depth has to stay.
+	bool KeepSceneDepth = false;
 
 	void SetOutputShadowMap()
 	{
@@ -422,6 +439,30 @@ struct BlurUniforms
 	}
 };
 
+// blur_tile.fp: 4 taps a direction, at +-NearOffset and +-FarOffset texels
+struct BlurTileUniforms
+{
+	float NearOffset, FarOffset;
+	float NearWeight, FarWeight;
+	float TexelScale;	// the kernel's texels in texels of the source: 0.5 when the pass doubles the size
+	float Padding0, Padding1, Padding2;
+
+	static std::vector<UniformFieldDesc> Desc()
+	{
+		return
+		{
+			{ "NearOffset", UniformType::Float, offsetof(BlurTileUniforms, NearOffset) },
+			{ "FarOffset", UniformType::Float, offsetof(BlurTileUniforms, FarOffset) },
+			{ "NearWeight", UniformType::Float, offsetof(BlurTileUniforms, NearWeight) },
+			{ "FarWeight", UniformType::Float, offsetof(BlurTileUniforms, FarWeight) },
+			{ "TexelScale", UniformType::Float, offsetof(BlurTileUniforms, TexelScale) },
+			{ "Padding0", UniformType::Float, offsetof(BlurTileUniforms, Padding0) },
+			{ "Padding1", UniformType::Float, offsetof(BlurTileUniforms, Padding1) },
+			{ "Padding2", UniformType::Float, offsetof(BlurTileUniforms, Padding2) },
+		};
+	}
+};
+
 enum { NumBloomLevels = 4 };
 
 class PPBlurLevel
@@ -437,8 +478,16 @@ class PPBloom
 public:
 	void RenderBloom(PPRenderState *renderstate, int sceneWidth, int sceneHeight, int fixedcm);
 	void RenderBlur(PPRenderState *renderstate, int sceneWidth, int sceneHeight, float gameinfobluramount, bool force = false);
+	// whether RenderBloom draws
+	static bool Active(int sceneWidth, int sceneHeight, int fixedcm);
+	// the image as it is into the output the backend offered (PPRenderState::FinalOutputToWindow)
+	void CopyToFinal(PPRenderState *renderstate);
 
 private:
+	enum TileStep { TileHalve, TileKeep, TileDouble };
+	static BlurTileUniforms TileKernel(const BlurUniforms &blur, TileStep step);
+	void TileBlurStep(PPRenderState *renderstate, const BlurUniforms &blur, PPTexture &input, PPTexture &output, PPViewport viewport, TileStep step);
+	PPTexture &TileBlur(PPRenderState *renderstate, const BlurUniforms &blur, int numLevels);
 	void BlurStep(PPRenderState *renderstate, const BlurUniforms &blurUniforms, PPTexture &input, PPTexture &output, PPViewport viewport, bool vertical);
 	void UpdateTextures(int width, int height);
 
@@ -453,6 +502,14 @@ private:
 	PPShader BloomExtract = { "shaders/pp/bloomextract.fp", "", ExtractUniforms::Desc() };
 	PPShader BlurVertical = { "shaders/pp/blur.fp", "#define BLUR_VERTICAL\n", BlurUniforms::Desc() };
 	PPShader BlurHorizontal = { "shaders/pp/blur.fp", "#define BLUR_HORIZONTAL\n", BlurUniforms::Desc() };
+
+	// TilePasses. A program a step: each keeps its uniforms, which never change from frame to frame.
+	PPShader BloomCompose = { "shaders/pp/bloomcombine.fp", "#define COMPOSE\n", {} };
+	PPShader ImageCopy = { "shaders/pp/bloomcombine.fp", "#define COPY\n", {} };
+	PPShader TileBlurShaders[3] = {
+		{ "shaders/pp/blur_tile.fp", "", BlurTileUniforms::Desc() },
+		{ "shaders/pp/blur_tile.fp", "", BlurTileUniforms::Desc() },
+		{ "shaders/pp/blur_tile.fp", "", BlurTileUniforms::Desc() } };
 };
 
 /////////////////////////////////////////////////////////////////////////////
@@ -557,6 +614,30 @@ struct ExposureCombineUniforms
 	}
 };
 
+// exposure_tile.fp
+struct ExposureTileUniforms
+{
+	FVector2 Scale;
+	FVector2 Offset;
+	float ExposureBase;
+	float ExposureMin;
+	float ExposureScale;
+	float ExposureSpeed;
+
+	static std::vector<UniformFieldDesc> Desc()
+	{
+		return
+		{
+			{ "Scale", UniformType::Vec2, offsetof(ExposureTileUniforms, Scale) },
+			{ "Offset", UniformType::Vec2, offsetof(ExposureTileUniforms, Offset) },
+			{ "ExposureBase", UniformType::Float, offsetof(ExposureTileUniforms, ExposureBase) },
+			{ "ExposureMin", UniformType::Float, offsetof(ExposureTileUniforms, ExposureMin) },
+			{ "ExposureScale", UniformType::Float, offsetof(ExposureTileUniforms, ExposureScale) },
+			{ "ExposureSpeed", UniformType::Float, offsetof(ExposureTileUniforms, ExposureSpeed) }
+		};
+	}
+};
+
 class PPExposureLevel
 {
 public:
@@ -570,9 +651,22 @@ public:
 	void Render(PPRenderState *renderstate, int sceneWidth, int sceneHeight);
 
 	PPTexture CameraTexture = { 1, 1, PixelFormat::R32f };
+	// the exposure the bloom uses this frame
+	PPTexture *Current(const PPRenderState *renderstate) { return renderstate->TilePasses ? &TileCamera[TileCameraIndex] : &CameraTexture; }
 
 private:
 	void UpdateTextures(int width, int height);
+	void RenderTiles(PPRenderState *renderstate, int sceneWidth, int sceneHeight);
+
+	// TilePasses: the adapted value read from the last frame's texture into the other one
+	PPTexture TileCamera[2] = { { 1, 1, PixelFormat::R32f }, { 1, 1, PixelFormat::R32f } };
+	int TileCameraIndex = 0;
+	int TileWidth = 0, TileHeight = 0;
+	bool TileFirstFrame = true;
+	std::vector<PPExposureLevel> TileLevels;
+	PPShader TileExtract = { "shaders/pp/exposure_tile.fp", "#define EXTRACT\n", ExposureTileUniforms::Desc() };
+	PPShader TileAverage = { "shaders/pp/exposure_tile.fp", "", {} };
+	PPShader TileCombine = { "shaders/pp/exposure_tile.fp", "#define COMBINE\n", ExposureTileUniforms::Desc() };
 
 	std::vector<PPExposureLevel> ExposureLevels;
 	bool FirstExposureFrame = true;
@@ -603,6 +697,7 @@ class PPColormap
 {
 public:
 	void Render(PPRenderState *renderstate, int fixedcm, float flash);
+	static bool Active(int fixedcm, float flash);
 
 private:
 	PPShader Colormap = { "shaders/pp/colormap.fp", "", ColormapUniforms::Desc() };
@@ -774,6 +869,7 @@ private:
 	PPShader BlurHorizontal;
 	PPShader Combine;
 	PPShader CombineMS;
+	PPShader CombineWindow;	// the scene, its occlusion and its depth into the window (PPRenderState::FinalOutputToWindow)
 
 	PPTexture LinearDepthTexture;
 	PPTexture Ambient0;
@@ -942,9 +1038,15 @@ public:
 	void SetNoAmbientOcclusion() { ssao.SetNoAmbientOcclusion(); }
 	void Pass1(PPRenderState *state, int fixedcm, int sceneWidth, int sceneHeight);
 	void Pass2(PPRenderState* state, int fixedcm, float flash, int sceneWidth, int sceneHeight);
-	// Whether a pass of Pass1 / Pass2 (but the colormap), the SSAO or a custom shader of the mods would draw: the
-	// GL and GLES renderers draw a frame without any straight into the window (their window frames)
-	bool EffectsActive() const;
+	// Whether a pass of Pass1 / Pass2 (but the colormap), the SSAO (if the renderer has it) or a custom shader of the
+	// mods would read the scene's texture: the GL and GLES renderers draw a frame without any straight into the window
+	// (their window frames). inPlaceMaps: the tonemap is drawn in place (PPRenderState::MapInPlace).
+	bool NeedsSceneTexture(bool inPlaceMaps, bool hasSSAO) const;
+	// Whether everything after Pass1's last pass can be drawn over what that one wrote: it may then write the window
+	// (PPRenderState::FinalOutputToWindow), and the weapon, Pass2 and the 2D follow it there.
+	bool EndsWithPass1(const PPRenderState *state, int fixedcm, float flash);
+	// The same for the ambient occlusion in the middle of the scene: no pass reads the finished scene
+	bool EndsWithSSAO(const PPRenderState *state);
 };
 
 

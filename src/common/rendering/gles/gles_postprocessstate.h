@@ -58,6 +58,10 @@ private:
 	GLint blendSrcAlpha;
 	GLint blendDestRgb;
 	GLint blendDestAlpha;
+
+	// One inside another (a pass in a chain of them) is part of the outer one: the state is read and put back once for
+	// the whole chain, not with every pass of it.
+	static FGLPostProcessState *Outer;
 };
 
 }

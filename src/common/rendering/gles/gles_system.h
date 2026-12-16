@@ -150,6 +150,8 @@ namespace OpenGLESRenderer
 		// the dynamic lights' shadow maps (hw_shadowmap_texpath.h; GLES 3.2 mode / desktop GL 3.3): an R32F target,
 		// texelFetch, a unit of their own below the lightmaps' (the material layers have 0-11)
 		bool shadowMaps;
+		// the fragment shaders' uniforms have room for a surface's light grid after its lights (FDynLightData::BuildGrid)
+		bool lightGrid;
 		int shadowmapUnit;
 		unsigned int vao;		// the vertex array object everything draws with (0 in a GLES 2.0 context)
 		bool textureSwizzle;	// GL_TEXTURE_SWIZZLE_* (GLES 3.0 / desktop GL 3.3)

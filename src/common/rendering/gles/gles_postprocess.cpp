@@ -71,14 +71,15 @@ bool UsePostProcess()
 // The present (DrawPresentTexture) maps the image through vid_gamma, vid_contrast, vid_saturation and the black and
 // white points: with the defaults (gamma 2.2, the rest neutral) it gives the image back as it is. A frame without
 // anything that reads the scene texture is then drawn straight into the window, and the scene texture's own pass and
-// the present (a read and a write of the whole screen) are gone. Settings off their defaults are applied by one draw
-// at the end of the window's pass reading each pixel where it is (EXT_shader_framebuffer_fetch); without the
-// extension such frames keep the scene texture.
+// the present (a read and a write of the whole screen) are gone. The tonemap (PPRenderState::MapInPlace) and settings
+// off their defaults are applied by draws at the end of the window's pass reading each pixel where it is
+// (EXT_shader_framebuffer_fetch); without the extension such frames keep the scene texture.
 //
 // A frame whose effects read the scene texture (a mod's post process shaders, FXAA, the tonemap) keeps it up to the
 // last pass of its post process, which writes the window instead (the window tail: PPRenderState::
 // FinalOutputToWindow); the 2D follows in the window, the colour mapping in place as above, and the present is gone
-// as well.
+// as well. With nothing but the bloom or a multisampled scene that pass is theirs (Postprocess::EndsWithPass1), and the
+// weapon follows in the window too. The menu's blur ends there the same way.
 //
 //-----------------------------------------------------------------------------
 
@@ -103,8 +104,9 @@ int FGLRenderer::WindowOutputWanted()
 		mForceFrameTarget = false;
 		window = false;
 	}
-	// the menus: their blur reads the scene texture
-	window = window && menuactive == MENU_Off;
+	// the menus: their blur reads the scene texture, and may write the window
+	const bool menu = menuactive != MENU_Off;
+	window = window && (!menu || (UsePostProcess() && gl_tilepost));
 	if (window)
 	{
 		// the image is the window's, pixel for pixel: no scaling, no letterbox
@@ -128,8 +130,10 @@ int FGLRenderer::WindowOutputWanted()
 		mFramesSinceTarget = 0;
 		return 0;
 	}
-	// the whole frame: no MSAA and no effect
-	if (mScreenBuffers->GetSceneSamples() <= 1 && !(UsePostProcess() && hw_postprocess.EffectsActive()))
+	if (menu)
+		return 3;
+	// the whole frame: no MSAA and no effect but a tonemap drawn in place (this renderer has no SSAO)
+	if (mScreenBuffers->GetSceneSamples() <= 1 && !(UsePostProcess() && hw_postprocess.NeedsSceneTexture(gl_tilepost && GLPPRenderState::MapsAvailable(), false)))
 		return 2;
 	return 1;
 }
@@ -243,6 +247,18 @@ void FGLRenderer::PostProcessScene(int fixedcm, float flash, const std::function
 	// the scene's batched draws first: the effects read what it drew
 	if (gl_RenderState.HasPendingBatches()) gl_RenderState.FlushBatches(BB_Immediate);
 
+	if (mBuffers->WindowFrame())
+	{
+		// a window frame has no pass to run: the weapon and the end scene 2D into the window, then the tonemap as Pass2
+		// would have drawn it
+		mBuffers->BindCurrentFB();
+		if (afterBloomDrawEndScene2D) afterBloomDrawEndScene2D();
+		if (gl_RenderState.HasPendingBatches()) gl_RenderState.FlushBatches(BB_Immediate);
+		GLPPRenderState renderstate(mBuffers);
+		if (renderstate.InPlaceMaps) hw_postprocess.tonemap.Render(&renderstate);
+		return;
+	}
+
 	int sceneWidth = mBuffers->GetSceneWidth();
 	int sceneHeight = mBuffers->GetSceneHeight();
 
@@ -252,12 +268,20 @@ void FGLRenderer::PostProcessScene(int fixedcm, float flash, const std::function
 	renderstate.Time = static_cast<float>(screen->FrameTime / 1000.0);
 	renderstate.TimeGame = static_cast<float>(primaryLevel->LocalWorldTimer / (double)GameTicRate);
 
-	hw_postprocess.Pass1(&renderstate, fixedcm, sceneWidth, sceneHeight);
+	const bool windowTail = mWindowTailWanted && mBuffers == mScreenBuffers;
+	{
+		FGLPostProcessState savedState;	// (one for all the passes)
+		// the window tail, with nothing but maps drawn in place after the first passes: the last of those writes it
+		renderstate.FinalOutputToWindow = windowTail && hw_postprocess.EndsWithPass1(&renderstate, CM_DEFAULT, 1.f);
+		hw_postprocess.Pass1(&renderstate, fixedcm, sceneWidth, sceneHeight);
+	}
 	mBuffers->BindCurrentFB();
 	if (afterBloomDrawEndScene2D) afterBloomDrawEndScene2D();
+	if (gl_RenderState.HasPendingBatches()) gl_RenderState.FlushBatches(BB_Immediate);
+	FGLPostProcessState savedState;
 	// the window tail: the last pass of Pass2 writes the window, unless the screen stage's shaders come after the
 	// 2D (their last one takes it then, CopyToBackbuffer) or a shader reads the last input (it holds Pass2's result)
-	renderstate.FinalOutputToWindow = mWindowTailWanted && mBuffers == mScreenBuffers
+	renderstate.FinalOutputToWindow = windowTail && !mBuffers->WindowFrame()
 		&& !hw_postprocess.customShaders.AnyEnabled("screen") && !hw_postprocess.customShaders.AnyEnabledUsesLastInput();
 	// The special colormap (invulnerability) and the flash are applied by the scene shaders
 	// already (SetSpecialColormap): not a second time here.
@@ -269,7 +293,9 @@ void FGLRenderer::BlurScene(float gameinfobluramount)
 	if (!UsePostProcess()) return;
 
 	if (gl_RenderState.HasPendingBatches()) gl_RenderState.FlushBatches(BB_Immediate);
+	FGLPostProcessState savedState;
 	GLPPRenderState renderstate(mBuffers);
+	renderstate.FinalOutputToWindow = mWindowBlurWanted && mBuffers == mScreenBuffers && !mBuffers->WindowFrame();
 	hw_postprocess.bloom.RenderBlur(&renderstate, mBuffers->GetSceneWidth(), mBuffers->GetSceneHeight(), gameinfobluramount);
 }
 

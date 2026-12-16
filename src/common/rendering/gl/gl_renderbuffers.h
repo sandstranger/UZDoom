@@ -146,7 +146,12 @@ class FShaderProgram;
 class GLPPRenderState : public PPRenderState
 {
 public:
-	GLPPRenderState(FGLRenderBuffers *buffers) : buffers(buffers) { }
+	GLPPRenderState(FGLRenderBuffers *buffers);
+
+	bool MapInPlace(PPPixelMap map, const ColormapUniforms *colormap, PPTexture *palette) override;
+	// framebuffer fetch, and no map's program failed to build
+	static bool MapsAvailable();
+	static void ClearMaps();
 
 	void PushGroup(const FString &name) override;
 	void PopGroup() override;

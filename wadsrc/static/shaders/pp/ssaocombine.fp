@@ -26,6 +26,11 @@ layout(binding=1) uniform sampler2DMS SceneFogTexture;
 layout(binding=1) uniform sampler2D SceneFogTexture;
 #endif
 
+#ifdef COMPOSE
+layout(binding=2) uniform sampler2D SceneColorTexture;
+layout(binding=3) uniform sampler2D SceneDepthTexture;
+#endif
+
 void main()
 {
 	vec2 uv = Offset + TexCoord * Scale;
@@ -46,6 +51,12 @@ void main()
 	vec4 ssao = texture(AODepthTexture, TexCoord);
 	float attenutation = ssao.x;
 
+#ifdef COMPOSE
+	// The scene with its ambient occlusion and its depth into the window, where the rest of the frame follows: neither
+	// the scene's colors nor its depth have to be loaded into the tiles of their own frame buffer again for that.
+	FragColor = vec4(mix(texelFetch(SceneColorTexture, ipos, 0).rgb, fogColor, 1.0 - attenutation), 1.0);
+	gl_FragDepth = texelFetch(SceneDepthTexture, ipos, 0).x;
+#else
 	if (DebugMode == 0)
 		FragColor = vec4(fogColor, 1.0 - attenutation);
 	else if (DebugMode < 3)
@@ -54,4 +65,5 @@ void main()
 		FragColor = vec4(ssao.yyy / 1000.0, 1.0);
 	else
 		FragColor = vec4(ssao.xyz, 1.0);
+#endif
 }

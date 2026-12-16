@@ -34,8 +34,16 @@ namespace OpenGLRenderer
 //
 //-----------------------------------------------------------------------------
 
+FGLPostProcessState *FGLPostProcessState::Outer = nullptr;
+
 FGLPostProcessState::FGLPostProcessState()
 {
+	if (Outer)
+	{
+		glActiveTexture(GL_TEXTURE0);
+		return;
+	}
+	Outer = this;
 	glGetIntegerv(GL_ACTIVE_TEXTURE, &activeTex);
 	glActiveTexture(GL_TEXTURE0);
 	SaveTextureBindings(1);
@@ -69,6 +77,11 @@ FGLPostProcessState::FGLPostProcessState()
 
 void FGLPostProcessState::SaveTextureBindings(unsigned int numUnits)
 {
+	if (Outer != this)
+	{
+		Outer->SaveTextureBindings(numUnits);
+		return;
+	}
 	while (textureBinding.Size() < numUnits)
 	{
 		unsigned int i = textureBinding.Size();
@@ -95,6 +108,8 @@ void FGLPostProcessState::SaveTextureBindings(unsigned int numUnits)
 
 FGLPostProcessState::~FGLPostProcessState()
 {
+	if (Outer != this) return;
+	Outer = nullptr;
 	if (blendEnabled)
 		glEnable(GL_BLEND);
 	else

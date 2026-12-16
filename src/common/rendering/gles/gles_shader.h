@@ -279,6 +279,7 @@ public:
 	int lightBlendMode = 0;			// MAPINFO lightblendmode: 0 clamped, 1 color-correct clamping, 2 unclamped
 	bool vanillaLighting = false;	// software lighting with vanilla Doom's colormap equations (light mode 16)
 	bool lightmaps = false;			// Selaco's lightmaps (the level has them, not while they are composited)
+	bool lightGrid = false;			// many lights on the surface: each pixel's from the grid after them (FDynLightData::BuildGrid)
 };
 
 class FShader
@@ -444,6 +445,7 @@ public:
 		tag |= uint32_t(flavour.lightBlendMode & 3) << 29;
 		tag |= uint32_t(flavour.vanillaLighting ? 1 : 0) << 31;
 		tag |= uint64_t(flavour.lightmaps ? 1 : 0) << 32;
+		tag |= uint64_t(flavour.lightGrid ? 1 : 0) << 34;
 
 		return tag;
 	}

@@ -133,7 +133,12 @@ class FShaderProgram;
 class GLPPRenderState : public PPRenderState
 {
 public:
-	GLPPRenderState(FGLRenderBuffers *buffers) : buffers(buffers) { }
+	GLPPRenderState(FGLRenderBuffers *buffers);
+
+	bool MapInPlace(PPPixelMap map, const ColormapUniforms *colormap, PPTexture *palette) override;
+	// framebuffer fetch, and no map's program failed to build
+	static bool MapsAvailable();
+	static void ClearMaps();
 
 	void PushGroup(const FString &name) override {}
 	void PopGroup() override {}
@@ -176,6 +181,8 @@ public:
 	void SetWindowFrame(bool on) { mWindowFrame = on; mWindowClearPending = on; }
 	bool WindowFrame() const { return mWindowFrame; }
 	int GetSceneSamples() const { return mSceneSamples; }
+	// what BindCurrentFB draws into has more than a sample a pixel
+	bool CurrentFBMultisampled() const { return !mWindowFrame && mCurrentPipelineTexture == 0 && mSceneFBCurrent && mMSAAMode != MSAA_None; }
 
 	void BindDitherTexture(int texunit);
 
@@ -186,6 +193,8 @@ public:
 	void BindReadableFB();
 	// After the frame's last draw: the scene depth/stencil need not be written back.
 	void InvalidateSceneDepth();
+	// Before the effects leave the scene/pipeline frame buffer that is bound: the same for its depth/stencil.
+	void InvalidateBoundDepth();
 	// The pipeline frame buffers get their depth/stencil buffer when depth is first cleared into them
 	// (HUD models after the effects) or the stencil test is turned on while one is bound (2D with
 	// stencil): the post-process passes and plain 2D never use it. Each call with a pipeline frame

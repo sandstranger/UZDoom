@@ -20,6 +20,7 @@
 #include "v_video.h"
 #include "printf.h"
 #include "hw_multidrawtest.h"
+#include "hw_dynlightdata.h"
 
 CVAR(Bool, gles_use_mapped_buffer, false, 0);
 CVAR(Bool, gles_force_glsl_v100, false, 0);
@@ -391,6 +392,10 @@ namespace OpenGLESRenderer
 			if (gles.lightmapUnit < 1) gles.lightmapUnit = 1;
 			gles.shadowmapUnit = gles.lightmapUnit - 1;
 			gles.shadowMaps = core3 && gles.lightmapArrays && gles.shadowmapUnit >= 12;
+
+			GLint vectors = 0;
+			glGetIntegerv(GL_MAX_FRAGMENT_UNIFORM_VECTORS, &vectors);
+			gles.lightGrid = core3 && gles.essl320 && vectors >= (int)gles.numlightvectors + FDynLightData::GridVectors(gles.maxlights) + 48;	// (48: the other uniforms)
 		}
 		// The shader cache (program binaries): GLES 3.0 core, or on the GLES 2.0 path GL_OES_get_program_binary - the
 		// same calls and enums with an OES suffix. Its entry points take the place of the core ones there (which are

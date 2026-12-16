@@ -46,6 +46,7 @@ public:
 //
 //==========================================================================
 EXTERN_CVAR(Bool, gl_bloom)
+EXTERN_CVAR(Bool, gl_tilepost)
 EXTERN_CVAR(Float, gl_bloom_amount)
 EXTERN_CVAR(Float, gl_exposure_scale)
 EXTERN_CVAR(Float, gl_exposure_min)

@@ -77,10 +77,101 @@ void PPBloom::UpdateTextures(int width, int height)
 	lastHeight = height;
 }
 
-void PPBloom::RenderBloom(PPRenderState *renderstate, int sceneWidth, int sceneHeight, int fixedcm)
+bool PPBloom::Active(int sceneWidth, int sceneHeight, int fixedcm)
 {
 	// Only bloom things if enabled and no special fixed light mode is active
-	if (!gl_bloom || fixedcm != CM_DEFAULT || gl_ssao_debug || sceneWidth <= 0 || sceneHeight <= 0)
+	return gl_bloom && fixedcm == CM_DEFAULT && !gl_ssao_debug && sceneWidth > 0 && sceneHeight > 0;
+}
+
+//-----------------------------------------------------------------------------
+//
+// The blur for tile based GPUs
+//
+// The gaussian of BlurStep (7 taps, weights w0 to w3 from its middle out) in both directions and the change of size
+// that follows or goes before it are one kernel: the product of a horizontal and a vertical one, symmetric about the
+// pixel's middle. A filtered tap between two texels reads both at once, in any ratio, so 4 taps hold 8 texels of a
+// direction and 16 the whole kernel.
+//
+//  TileKeep    blur: the middle texel halved onto the two sides, (w0 / 2, w1) and (w2, w3)
+//  TileHalve   blur, then every second pixel between two texels, each half of them: the weights 0.5, 1.5, 2.5 and 3.5
+//              texels away are the averages of two neighbouring ones of the blur
+//  TileDouble  the source doubled (filtered), then the blur: TileKeep's taps at half the source's texels. Between the
+//              source's texels the doubled image is a line, so a tap between two of its pixels differs from them
+//              only where a texel's middle lies between them.
+//
+//-----------------------------------------------------------------------------
+
+BlurTileUniforms PPBloom::TileKernel(const BlurUniforms &blur, TileStep step)
+{
+	const float w[5] = { blur.SampleWeights[0], blur.SampleWeights[1], blur.SampleWeights[3], blur.SampleWeights[5], 0.f };
+	BlurTileUniforms kernel = {};
+	float distance[4], weight[4];
+	if (step == TileHalve)
+	{
+		for (int i = 0; i < 4; i++)
+		{
+			distance[i] = i + 0.5f;
+			weight[i] = (w[i] + w[i + 1]) * 0.5f;
+		}
+	}
+	else
+	{
+		for (int i = 0; i < 4; i++)
+		{
+			distance[i] = (float)i;
+			weight[i] = i == 0 ? w[0] * 0.5f : w[i];
+		}
+	}
+	// (the weights of a narrow blur vanish away from its middle)
+	auto join = [&](int i, float &offset, float &sum)
+	{
+		sum = weight[i] + weight[i + 1];
+		offset = sum > 1e-12f ? (distance[i] * weight[i] + distance[i + 1] * weight[i + 1]) / sum : distance[i];
+	};
+	join(0, kernel.NearOffset, kernel.NearWeight);
+	join(2, kernel.FarOffset, kernel.FarWeight);
+	kernel.TexelScale = step == TileDouble ? 0.5f : 1.f;
+	return kernel;
+}
+
+void PPBloom::TileBlurStep(PPRenderState *renderstate, const BlurUniforms &blur, PPTexture &input, PPTexture &output, PPViewport viewport, TileStep step)
+{
+	renderstate->Clear();
+	renderstate->Shader = &TileBlurShaders[step];
+	renderstate->Uniforms.Set(TileKernel(blur, step));
+	renderstate->Viewport = viewport;
+	renderstate->SetInputTexture(0, &input, PPFilterMode::Linear);
+	renderstate->SetOutputTexture(&output);
+	renderstate->SetNoBlend();
+	renderstate->Draw();
+}
+
+// level 0's V texture blurred down to the last level and up again: a pass a level each way
+PPTexture &PPBloom::TileBlur(PPRenderState *renderstate, const BlurUniforms &blur, int numLevels)
+{
+	const int last = numLevels - 1;
+	for (int i = 0; i < last; i++)
+		TileBlurStep(renderstate, blur, levels[i].VTexture, levels[i + 1].VTexture, levels[i + 1].Viewport, TileHalve);
+	TileBlurStep(renderstate, blur, levels[last].VTexture, levels[last].HTexture, levels[last].Viewport, TileKeep);
+	for (int i = last; i > 0; i--)
+		TileBlurStep(renderstate, blur, levels[i].HTexture, levels[i - 1].HTexture, levels[i - 1].Viewport, TileDouble);
+	return levels[0].HTexture;
+}
+
+void PPBloom::CopyToFinal(PPRenderState *renderstate)
+{
+	renderstate->Clear();
+	renderstate->Shader = &ImageCopy;
+	renderstate->Viewport = screen->mScreenViewport;
+	renderstate->SetInputCurrent(0);
+	renderstate->SetOutputFinal();
+	renderstate->SetNoBlend();
+	renderstate->Draw();
+}
+
+void PPBloom::RenderBloom(PPRenderState *renderstate, int sceneWidth, int sceneHeight, int fixedcm)
+{
+	if (!Active(sceneWidth, sceneHeight, fixedcm))
 	{
 		return;
 	}
@@ -101,7 +192,7 @@ void PPBloom::RenderBloom(PPRenderState *renderstate, int sceneWidth, int sceneH
 	renderstate->Uniforms.Set(extractUniforms);
 	renderstate->Viewport = level0.Viewport;
 	renderstate->SetInputCurrent(0, PPFilterMode::Linear);
-	renderstate->SetInputTexture(1, &hw_postprocess.exposure.CameraTexture);
+	renderstate->SetInputTexture(1, hw_postprocess.exposure.Current(renderstate));
 	renderstate->SetOutputTexture(&level0.VTexture);
 	renderstate->SetNoBlend();
 	renderstate->Draw();
@@ -109,6 +200,43 @@ void PPBloom::RenderBloom(PPRenderState *renderstate, int sceneWidth, int sceneH
 	const float blurAmount = gl_bloom_amount;
 	BlurUniforms blurUniforms;
 	ComputeBlurSamples(7, blurAmount, blurUniforms.SampleWeights);
+
+	if (renderstate->TilePasses)
+	{
+		PPTexture &bloom = TileBlur(renderstate, blurUniforms, NumBloomLevels);
+
+		if (renderstate->FinalOutputToWindow)
+		{
+			const IntRect &scene = screen->mSceneViewport, &whole = screen->mScreenViewport;
+			if (scene.left == whole.left && scene.top == whole.top && scene.width == whole.width && scene.height == whole.height)
+			{
+				// the scene and the bloom into the window: the scene's frame buffer is not loaded into the tiles and
+				// written out again to blend it there
+				renderstate->Clear();
+				renderstate->Shader = &BloomCompose;
+				renderstate->Viewport = whole;
+				renderstate->SetInputTexture(0, &bloom, PPFilterMode::Linear);
+				renderstate->SetInputCurrent(1);
+				renderstate->SetOutputFinal();
+				renderstate->SetNoBlend();
+				renderstate->Draw();
+				renderstate->PopGroup();
+				return;
+			}
+			// a smaller view (a status bar): the whole image first, the bloom blended over its part in the same pass
+			CopyToFinal(renderstate);
+		}
+
+		renderstate->Clear();
+		renderstate->Shader = &BloomCombine;
+		renderstate->Viewport = screen->mSceneViewport;
+		renderstate->SetInputTexture(0, &bloom, PPFilterMode::Linear);
+		renderstate->SetOutputCurrent();
+		renderstate->SetAdditiveBlend();
+		renderstate->Draw();
+		renderstate->PopGroup();
+		return;
+	}
 
 	// Blur and downscale:
 	for (int i = 0; i < NumBloomLevels - 1; i++)
@@ -206,6 +334,30 @@ void PPBloom::RenderBlur(PPRenderState *renderstate, int sceneWidth, int sceneHe
 
 	BlurUniforms blurUniforms;
 	ComputeBlurSamples(7, blurAmount, blurUniforms.SampleWeights);
+
+	if (renderstate->TilePasses)
+	{
+		PPTexture &blurred = TileBlur(renderstate, blurUniforms, numLevels);
+
+		// it covers the image it is made of: straight into the window if the backend offers it, the 2D follows there
+		renderstate->Clear();
+		renderstate->Shader = &BloomCombine;
+		renderstate->Viewport = screen->mScreenViewport;
+		renderstate->SetInputTexture(0, &blurred, PPFilterMode::Linear);
+		if (renderstate->FinalOutputToWindow)
+		{
+			renderstate->Shader = &ImageCopy;
+			renderstate->SetOutputFinal();
+		}
+		else
+		{
+			renderstate->SetOutputCurrent();
+		}
+		renderstate->SetNoBlend();
+		renderstate->Draw();
+		renderstate->PopGroup();
+		return;
+	}
 
 	// Blur and downscale:
 	for (int i = 0; i < numLevels - 1; i++)
@@ -373,14 +525,20 @@ void PPFXAA::Render(PPRenderState *renderstate)
 	renderstate->PushGroup("fxaa");
 
 	renderstate->Clear();
-	renderstate->Shader = &FXAALuma;
-	renderstate->Uniforms.Clear();
-	renderstate->Viewport = screen->mScreenViewport;
-	renderstate->SetInputCurrent(0, PPFilterMode::Nearest);
-	renderstate->SetOutputNext();
-	renderstate->SetNoBlend();
-	renderstate->Draw();
+	// the luma into the image's alpha: at the end of the pass that made the image, or in one of its own
+	if (!renderstate->InPlaceMaps || !renderstate->MapInPlace(PPPixelMap::Luma))
+	{
+		renderstate->Shader = &FXAALuma;
+		renderstate->Uniforms.Clear();
+		renderstate->Viewport = screen->mScreenViewport;
+		renderstate->SetInputCurrent(0, PPFilterMode::Nearest);
+		renderstate->SetOutputNext();
+		renderstate->SetNoBlend();
+		renderstate->Draw();
+	}
 
+	renderstate->Viewport = screen->mScreenViewport;
+	renderstate->SetNoBlend();
 	renderstate->Shader = &FXAA;
 	renderstate->Uniforms.Set(uniforms);
 	renderstate->SetInputCurrent(0, PPFilterMode::Linear);
@@ -444,6 +602,13 @@ void PPCameraExposure::Render(PPRenderState *renderstate, int sceneWidth, int sc
 
 	renderstate->PushGroup("exposure");
 
+	if (renderstate->TilePasses)
+	{
+		RenderTiles(renderstate, sceneWidth, sceneHeight);
+		renderstate->PopGroup();
+		return;
+	}
+
 	UpdateTextures(sceneWidth, sceneHeight);
 
 	ExposureExtractUniforms extractUniforms;
@@ -503,6 +668,85 @@ void PPCameraExposure::Render(PPRenderState *renderstate, int sceneWidth, int sc
 	FirstExposureFrame = false;
 }
 
+//-----------------------------------------------------------------------------
+//
+// The exposure for tile based GPUs: the scene to an eighth in one pass, then a
+// quarter a pass, and the last few pixels with the adaptation: 5 passes for a
+// 2400x1080 scene instead of 13 (exposure_tile.fp)
+//
+//-----------------------------------------------------------------------------
+
+void PPCameraExposure::RenderTiles(PPRenderState *renderstate, int sceneWidth, int sceneHeight)
+{
+	TileCamera[0].KeepBackend = TileCamera[1].KeepBackend = true;	// carried from frame to frame
+	if (sceneWidth != TileWidth || sceneHeight != TileHeight)
+	{
+		TileWidth = sceneWidth;
+		TileHeight = sceneHeight;
+		TileLevels.clear();
+		int width = max((sceneWidth + 4) / 8, 1), height = max((sceneHeight + 4) / 8, 1);
+		for (;;)
+		{
+			PPExposureLevel level;
+			level.Viewport.left = 0;
+			level.Viewport.top = 0;
+			level.Viewport.width = width;
+			level.Viewport.height = height;
+			level.Texture = { width, height, PixelFormat::R16f };
+			TileLevels.push_back(std::move(level));
+			if (width <= 6 && height <= 6) break;
+			width = max((width + 2) / 4, 1);
+			height = max((height + 2) / 4, 1);
+		}
+		TileFirstFrame = true;
+	}
+
+	ExposureTileUniforms uniforms = {};
+	uniforms.Scale = screen->SceneScale();
+	uniforms.Offset = screen->SceneOffset();
+	uniforms.ExposureBase = gl_exposure_base;
+	uniforms.ExposureMin = gl_exposure_min;
+	uniforms.ExposureScale = gl_exposure_scale;
+	uniforms.ExposureSpeed = TileFirstFrame ? 1.f : clamp<float>(gl_exposure_speed, 0.f, 1.f);
+
+	for (size_t i = 0; i < TileLevels.size(); i++)
+	{
+		renderstate->Clear();
+		renderstate->Viewport = TileLevels[i].Viewport;
+		if (i == 0)
+		{
+			renderstate->Shader = &TileExtract;
+			renderstate->Uniforms.Set(uniforms);
+			renderstate->SetInputCurrent(0, PPFilterMode::Linear);
+		}
+		else
+		{
+			renderstate->Shader = &TileAverage;
+			renderstate->SetInputTexture(0, &TileLevels[i - 1].Texture, PPFilterMode::Linear);
+		}
+		renderstate->SetOutputTexture(&TileLevels[i].Texture);
+		renderstate->SetNoBlend();
+		renderstate->Draw();
+	}
+
+	PPTexture &before = TileCamera[TileCameraIndex];
+	TileCameraIndex ^= 1;
+	renderstate->Clear();
+	renderstate->Shader = &TileCombine;
+	renderstate->Uniforms.Set(uniforms);
+	renderstate->Viewport.left = 0;
+	renderstate->Viewport.top = 0;
+	renderstate->Viewport.width = 1;
+	renderstate->Viewport.height = 1;
+	renderstate->SetInputTexture(0, &TileLevels.back().Texture, PPFilterMode::Linear);
+	renderstate->SetInputTexture(1, &before);
+	renderstate->SetOutputTexture(&TileCamera[TileCameraIndex]);
+	renderstate->SetNoBlend();
+	renderstate->Draw();
+
+	TileFirstFrame = false;
+}
+
 void PPCameraExposure::UpdateTextures(int width, int height)
 {
 	int firstwidth = max(width / 2, 1);
@@ -541,6 +785,11 @@ void PPCameraExposure::UpdateTextures(int width, int height)
 
 /////////////////////////////////////////////////////////////////////////////
 
+bool PPColormap::Active(int fixedcm, float flash)
+{
+	return (fixedcm >= CM_FIRSTSPECIALCOLORMAP && fixedcm < CM_MAXCOLORMAP) || flash != 1.f;
+}
+
 void PPColormap::Render(PPRenderState *renderstate, int fixedcm, float flash)
 {
 	ColormapUniforms uniforms;
@@ -563,6 +812,12 @@ void PPColormap::Render(PPRenderState *renderstate, int fixedcm, float flash)
 	}
 
 	renderstate->PushGroup("colormap");
+
+	if (renderstate->InPlaceMaps && renderstate->MapInPlace(PPPixelMap::Colormap, &uniforms))
+	{
+		renderstate->PopGroup();
+		return;
+	}
 
 	renderstate->Clear();
 	renderstate->Shader = &Colormap;
@@ -619,17 +874,24 @@ void PPTonemap::Render(PPRenderState *renderstate)
 	UpdateTextures();
 
 	PPShader *shader = nullptr;
+	PPPixelMap map;
 	switch (current_tonemap)
 	{
 	default:
-	case ETonemapMode::Linear:		shader = &LinearShader; break;
-	case ETonemapMode::Reinhard:		shader = &ReinhardShader; break;
-	case ETonemapMode::HejlDawson:	shader = &HejlDawsonShader; break;
-	case ETonemapMode::Uncharted2:	shader = &Uncharted2Shader; break;
-	case ETonemapMode::Palette:		shader = &PaletteShader; break;
+	case ETonemapMode::Linear:		shader = &LinearShader; map = PPPixelMap::Linear; break;
+	case ETonemapMode::Reinhard:		shader = &ReinhardShader; map = PPPixelMap::Reinhard; break;
+	case ETonemapMode::HejlDawson:	shader = &HejlDawsonShader; map = PPPixelMap::HejlDawson; break;
+	case ETonemapMode::Uncharted2:	shader = &Uncharted2Shader; map = PPPixelMap::Uncharted2; break;
+	case ETonemapMode::Palette:		shader = &PaletteShader; map = PPPixelMap::Palette; break;
 	}
 
 	renderstate->PushGroup("tonemap");
+
+	if (renderstate->InPlaceMaps && renderstate->MapInPlace(map, nullptr, map == PPPixelMap::Palette ? &PaletteTexture : nullptr))
+	{
+		renderstate->PopGroup();
+		return;
+	}
 
 	renderstate->Clear();
 	renderstate->Shader = shader;
@@ -707,6 +969,7 @@ void PPAmbientOcclusion::CreateShaders()
 	BlurHorizontal = { "shaders/pp/depthblur.fp", "#define BLUR_HORIZONTAL\n", DepthBlurUniforms::Desc() };
 	Combine = { "shaders/pp/ssaocombine.fp", "", AmbientCombineUniforms::Desc() };
 	CombineMS = { "shaders/pp/ssaocombine.fp", "#define MULTISAMPLE\n", AmbientCombineUniforms::Desc() };
+	CombineWindow = { "shaders/pp/ssaocombine.fp", "#define COMPOSE\n", AmbientCombineUniforms::Desc() };
 
 	LastQuality = gl_ssao;
 }
@@ -852,6 +1115,19 @@ void PPAmbientOcclusion::Render(PPRenderState *renderstate, float m5, int sceneW
 	else
 		renderstate->SetInputSceneNormal(0, PPFilterMode::Linear);
 	renderstate->SetInputSceneFog(1);
+	if (renderstate->FinalOutputToWindow)
+	{
+		// the scene, its occlusion and its depth into the window: the rest of the scene and the frame follow there
+		renderstate->Shader = &CombineWindow;
+		renderstate->SetInputSceneColor(2);
+		renderstate->SetInputSceneDepth(3);
+		renderstate->SetOutputFinal();
+		renderstate->WriteDepth = true;
+		renderstate->SetNoBlend();
+		renderstate->Draw();
+		renderstate->PopGroup();
+		return;
+	}
 	renderstate->SetOutputSceneColor();
 	if (gl_ssao_debug != 0)
 		renderstate->SetNoBlend();
@@ -1269,9 +1545,9 @@ bool PPTonemap::Active() const
 	return level_tonemap != ETonemapMode::None || ETonemapMode((int)gl_tonemap) != ETonemapMode::None;
 }
 
-bool Postprocess::EffectsActive() const
+bool Postprocess::NeedsSceneTexture(bool inPlaceMaps, bool hasSSAO) const
 {
-	if (gl_bloom || gl_lens || gl_fxaa != 0 || gl_ssao != 0 || tonemap.Active())
+	if (gl_bloom || gl_lens || gl_fxaa != 0 || (hasSSAO && gl_ssao != 0) || (tonemap.Active() && !inPlaceMaps))
 		return true;
 	if (gl_custompost)
 	{
@@ -1283,11 +1559,41 @@ bool Postprocess::EffectsActive() const
 	return false;
 }
 
+bool Postprocess::EndsWithPass1(const PPRenderState *state, int fixedcm, float flash)
+{
+	if (!state->TilePasses || gl_lens || gl_fxaa != 0)
+		return false;
+	if (!state->InPlaceMaps && (tonemap.Active() || PPColormap::Active(fixedcm, flash)))
+		return false;
+	return !customShaders.AnyEnabled("scene") && !customShaders.AnyEnabled("screen") && !customShaders.AnyEnabledUsesLastInput();
+}
+
+bool Postprocess::EndsWithSSAO(const PPRenderState *state)
+{
+	// (a flash or a special colormap may come: only where they are drawn in place)
+	return state->InPlaceMaps && !gl_bloom && !gl_ssao_debug && EndsWithPass1(state, CM_DEFAULT, 1.f) && !customShaders.AnyEnabled("beforebloom");
+}
+
 void Postprocess::Pass1(PPRenderState* state, int fixedcm, int sceneWidth, int sceneHeight)
 {
+	// The backend's offer of the window (EndsWithPass1) goes to the last pass here
+	const bool window = state->FinalOutputToWindow;
+	const bool bloomDraws = PPBloom::Active(sceneWidth, sceneHeight, fixedcm);
+	state->FinalOutputToWindow = false;
 	exposure.Render(state, sceneWidth, sceneHeight);
+	state->FinalOutputToWindow = window && !bloomDraws;
 	customShaders.Run(state, "beforebloom");
-	bloom.RenderBloom(state, sceneWidth, sceneHeight, fixedcm);
+	if (bloomDraws)
+	{
+		state->FinalOutputToWindow = window;
+		bloom.RenderBloom(state, sceneWidth, sceneHeight, fixedcm);
+	}
+	else if (state->FinalOutputToWindow)
+	{
+		// no pass at all (a multisampled scene, which had to be resolved): the image itself
+		bloom.CopyToFinal(state);
+	}
+	state->FinalOutputToWindow = false;
 }
 
 void Postprocess::Pass2(PPRenderState* state, int fixedcm, float flash, int sceneWidth, int sceneHeight)
@@ -1297,8 +1603,9 @@ void Postprocess::Pass2(PPRenderState* state, int fixedcm, float flash, int scen
 	int last = -1;
 	if (state->FinalOutputToWindow)
 	{
-		if (tonemap.Active()) last = 0;
-		if ((fixedcm >= CM_FIRSTSPECIALCOLORMAP && fixedcm < CM_MAXCOLORMAP) || flash != 1.f) last = 1;
+		// (a map drawn in place reads no texture and leaves the image where it is)
+		if (tonemap.Active() && !state->InPlaceMaps) last = 0;
+		if (PPColormap::Active(fixedcm, flash) && !state->InPlaceMaps) last = 1;
 		if (gl_lens) last = 2;
 		if (gl_fxaa != 0) last = 3;
 		if (customShaders.AnyEnabled("scene")) last = 4;

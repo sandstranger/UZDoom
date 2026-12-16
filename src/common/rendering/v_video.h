@@ -288,6 +288,8 @@ public:
 	virtual int Backend() { return 0; }
 	virtual const char* DeviceName() const { return "Unknown"; }
 	virtual void AmbientOccludeScene(float m5) {}
+	// the scene leaves its G-buffer with the last ambient occlusion pass (a tiler would load and store all of it again)
+	virtual bool GBufferEndsWithSSAO() { return false; }
 	// True when SSAO reads multisampled scene textures (sampler2DMS shader variants).
 	virtual bool SceneDataMultisampled();
 	// Sample count of the scene buffers actually rendered to (1 without MSAA).

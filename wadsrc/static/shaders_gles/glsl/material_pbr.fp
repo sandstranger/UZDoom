@@ -65,36 +65,24 @@ vec3 fresnelSchlickRoughness(float cosTheta, vec3 F0, float roughness)
 	return F0 + (max(vec3(1.0 - roughness), F0) - F0) * pow(1.0 - cosTheta, 5.0);
 }
 
-float linearDistanceAttenuation(vec4 lightpos)
-{
-	float lightdistance = distance(lightpos.xyz, pixelpos.xyz);
-	return clamp((lightpos.w - lightdistance) / lightpos.w, 0.0, 1.0);
-}
-
 // Cook-Torrance BRDF of the light at lights[i]
 vec3 lightContributionPBR(int i, vec3 N, vec3 V, vec3 albedo, vec3 F0, float metallic, float roughness)
 {
-	vec4 lightpos = lights[i];
+	vec3 L;
+	float attenuation = lightReach(i, L);
+	if (attenuation <= 0.0)
+		return vec3(0.0); // Early out lights touching surface but not this fragment
+
 	vec4 lightcolor = lights[i+1];
-	vec4 lightspot1 = lights[i+2];
-	vec4 lightspot2 = lights[i+3];
-
-	vec3 L = normalize(lightpos.xyz - pixelpos.xyz);
-	vec3 H = normalize(V + L);
-
-	float attenuation = linearDistanceAttenuation(lightpos);
-#if (DEF_HAS_SPOTLIGHT == 1) // Only perform test below if there are ANY spot lights on this surface.
-	if (lightspot1.w == 1.0)
-		attenuation *= spotLightAttenuation(lightpos, lightspot1.xyz, lightspot2.x, lightspot2.y);
-#endif
 	if (lightcolor.a < 0.0)
 		attenuation *= clamp(dot(N, L), 0.0, 1.0); // Sign bit is the attenuated light flag
 
 	if (attenuation <= 0.0)
 		return vec3(0.0);
 
-	attenuation *= shadowAttenuation(lightpos, lightcolor.a);
+	attenuation *= shadowAttenuation(lights[i], lightcolor.a);
 
+	vec3 H = normalize(V + L);
 	vec3 radiance = lightcolor.rgb * attenuation;
 
 	float NDF = DistributionGGX(N, H, roughness);
@@ -127,6 +115,15 @@ vec3 ProcessMaterialLight(Material material, vec3 ambientLight)
 
 	vec3 Lo = uDynLightColor.rgb;
 
+#if (DEF_LIGHT_GRID == 1)
+	// many lights: those of this part of the surface
+	FOR_LIGHTS_OF_CELL(uLightRange.x, uLightRange.w)
+	{
+		int i = LIGHT_OF_CELL(uLightRange.x);
+		if (i < uLightRange.y) Lo += lightContributionPBR(i, N, V, albedo, F0, metallic, roughness);
+		else if (i < uLightRange.z) Lo -= lightContributionPBR(i, N, V, albedo, F0, metallic, roughness);
+	}
+#else
 #if (DEF_DYNAMIC_LIGHTS_MOD == 1)
 	// modulated lights
 	for(int i=uLightRange.x; i<uLightRange.y; i+=4)
@@ -141,6 +138,7 @@ vec3 ProcessMaterialLight(Material material, vec3 ambientLight)
 	{
 		Lo -= lightContributionPBR(i, N, V, albedo, F0, metallic, roughness);
 	}
+#endif
 #endif
 
 	// Pretend we sampled the sector light level from an irradiance map

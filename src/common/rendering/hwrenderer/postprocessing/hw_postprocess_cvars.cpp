@@ -29,6 +29,10 @@
 //
 //==========================================================================
 CVAR(Bool, gl_bloom, false, CVAR_ARCHIVE);
+
+// The post process made for tile based GPUs (OpenGL ES, the GL and the GLES renderer): its passes merged, color maps in
+// the tile memory, the last pass of the frame into the window (PPRenderState::TilePasses). Off: the desktop's passes.
+CVAR(Bool, gl_tilepost, true, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
 CUSTOM_CVAR(Float, gl_bloom_amount, 1.4f, CVAR_ARCHIVE)
 {
 	if (self < 0.1f) self = 0.1f;

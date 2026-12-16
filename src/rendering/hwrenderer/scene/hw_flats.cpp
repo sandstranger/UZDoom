@@ -150,6 +150,18 @@ void HWFlat::SetupLights(HWDrawInfo *di, FDynLightData &lightdata, int portalgro
 		return;	// no lights on additively blended surfaces.
 	}
 
+	// A light on the section's list may hang far above or below this plane: what is left of its sphere there has to
+	// reach the section. (a slope: at any height)
+	const bool level_plane = !plane.plane.isSlope();
+	const BoundingRect &bounds = section->bounds;
+	const FVector3 corner((float)bounds.left, (float)plane.plane.ZatPoint(bounds.left, bounds.top), (float)bounds.top);
+	lightdata.area = { corner, FVector3(1.f, 0.f, 0.f), FVector3(0.f, 0.f, 1.f), float(bounds.right - bounds.left), float(bounds.bottom - bounds.top), !level_plane };
+	auto reaches = [&](FDynamicLight *light)
+	{
+		return !level_plane || LightReachesRect(light, portalgroup, di->Viewpoint.TicFrac, corner, FVector3(1.f, 0.f, 0.f), float(bounds.right - bounds.left),
+			FVector3(0.f, 0.f, 1.f), 0.f, float(bounds.bottom - bounds.top));
+	};
+
 	for(FDynamicLight * light : section->dlist)
 	{
 		// lights out of the frustum light nothing visible (hw_culling.h)
@@ -163,6 +175,11 @@ void HWFlat::SetupLights(HWDrawInfo *di, FDynLightData &lightdata, int portalgro
 		// which we don't have for Legacy-style 3D-floors
 		double planeh = plane.plane.ZatPoint(light->Pos);
 		if ((planeh<light->Z() && ceiling) || (planeh>light->Z() && !ceiling))
+		{
+			continue;
+		}
+
+		if (!reaches(light))
 		{
 			continue;
 		}
@@ -188,6 +205,11 @@ void HWFlat::SetupLights(HWDrawInfo *di, FDynLightData &lightdata, int portalgro
 			// which we don't have for Legacy-style 3D-floors
 			double planeh = plane.plane.ZatPoint(l->Pos);
 			if ((planeh < l->Z() && ceiling) || (planeh > l->Z() && !ceiling))
+			{
+				continue;
+			}
+
+			if (!reaches(l))
 			{
 				continue;
 			}

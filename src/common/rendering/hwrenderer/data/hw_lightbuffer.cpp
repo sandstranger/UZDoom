@@ -18,6 +18,10 @@
 #include "hw_lightbuffer.h"
 #include "hw_dynlightdata.h"
 #include "shaderuniforms.h"
+#include "c_cvars.h"
+
+// Surfaces with many dynamic lights: their pixels go through the lights of their part of the surface only
+CVAR(Bool, gl_light_grid, true, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
 
 static const int ELEMENTS_PER_LIGHT = 4;			// each light needs 4 vec4's.
 static const int ELEMENT_SIZE = (4*sizeof(float));
@@ -127,8 +131,19 @@ int FLightBuffer::UploadLights(FDynLightData &data)
 	if (mBufferPointer == nullptr) return -1;
 	if (totalsize <= 1) return -1;	// there are no lights
 
+	// many lights on a large surface: which of them reach which part of it (FDynLightData::BuildGrid)
+	static thread_local TArray<float> grid;
+	const int sizes[3] = { size0, size1, size2 };
+	if (gl_light_grid) data.BuildGrid(sizes, grid);
+	else grid.Clear();
+	const int gridstart = totalsize, gridsize = grid.Size() / 4;
+	const bool withgrid = gridsize > 0 && totalsize + gridsize <= (int)mMaxUploadSize;
+	if (withgrid) totalsize += gridsize;
+
 	unsigned thisindex = mIndex.fetch_add(totalsize);
-	float parmcnt[] = { 0, float(size0), float(size0 + size1), float(size0 + size1 + size2) };
+	// (the first number is the start of the lights, 0: the half that says there is a grid after them is lost when it is
+	// turned into a whole number, as the light loops of mods' shaders do)
+	float parmcnt[] = { withgrid ? 0.5f : 0.f, float(size0), float(size0 + size1), float(size0 + size1 + size2) };
 
 	if (thisindex + totalsize <= mBufferSize)
 	{
@@ -139,6 +154,7 @@ int FLightBuffer::UploadLights(FDynLightData &data)
 		if (size0) memcpy(&copyptr[4], data.arrays[0].Data(), size0 * ELEMENT_SIZE);
 		if (size1) memcpy(&copyptr[4 + 4*size0], data.arrays[1].Data(), size1 * ELEMENT_SIZE);
 		if (size2) memcpy(&copyptr[4 + 4*(size0 + size1)], data.arrays[2].Data(), size2 * ELEMENT_SIZE);
+		if (withgrid) memcpy(&copyptr[4 * gridstart], grid.Data(), gridsize * ELEMENT_SIZE);
 		if (mUploadSizes) mUploadSizes[thisindex] = (uint16_t)std::min(totalsize, 65535);
 		return thisindex;
 	}

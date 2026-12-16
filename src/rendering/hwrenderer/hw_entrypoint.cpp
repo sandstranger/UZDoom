@@ -40,6 +40,7 @@
 #include "hwrenderer/scene/hw_fakeflat.h"
 #include "hwrenderer/scene/hw_clipper.h"
 #include "hwrenderer/scene/hw_portal.h"
+#include "selaco.h"
 #include "hw_vrmodes.h"
 #include "hwrenderer/scene/hw_culling.h"
 
@@ -123,7 +124,9 @@ void CollectLights(FLevelLocals* Level, double ticFrac, const HWFrustum *frustum
 		if (!light->IsShadowMapped() || !light->IsActive()) continue;
 		float radius = light->GetRadius();
 		if (radius <= 0.f) continue;
-		DVector3 pos(light->iX(ticFrac), light->iY(ticFrac), light->iZ(ticFrac));
+		// Where the surfaces' light lists have it (AddLightToList): its shadows start at the light. Only Selaco's lights
+		// move between the tics; the others' rows would be traced again in every frame for a place they do not light from.
+		const DVector3 pos = (g_SelacoMode && light->Sector) ? light->PosRelative(light->Sector->PortalGroup, ticFrac) : light->Pos;
 		// (64: room for the eyes' shift in stereo modes)
 		if (frustum && !frustum->SphereVisible((float)pos.X, (float)pos.Y, (float)pos.Z, radius + 64.f)) continue;
 		if (shadowSectorsKnown && !LightReachesSeenSector(light))

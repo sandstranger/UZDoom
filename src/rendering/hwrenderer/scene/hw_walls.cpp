@@ -432,185 +432,46 @@ void HWWall::SetupLights(HWDrawInfo*di, FDynLightData &lightdata)
 		return;
 	}
 
-	float vtx[]={glseg.x1,zbottom[0],glseg.y1, glseg.x1,ztop[0],glseg.y1, glseg.x2,ztop[1],glseg.y2, glseg.x2,zbottom[1],glseg.y2};
 	Plane p;
-
 
 	auto normal = glseg.Normal();
 	p.Set(normal, -normal.X * glseg.x1 - normal.Z * glseg.y1);
 
-	if ((seg->sidedef->Flags & WALLF_POLYOBJ) && sub)
+	// the rectangle around the wall, along it and from its lowest to its highest point
+	const FVector3 origin(glseg.x1, 0.f, glseg.y1);
+	FVector3 along(glseg.x2 - glseg.x1, 0.f, glseg.y2 - glseg.y1);
+	const float length = (float)along.Length();
+	if (length <= 0.f) return;
+	along /= length;
+	const FVector3 upwards(0.f, 1.f, 0.f);
+	const float lowest = min(zbottom[0], zbottom[1]), highest = max(ztop[0], ztop[1]);
+	const int portalgroup = seg->frontsector->PortalGroup;
+	const double ticFrac = di->Viewpoint.TicFrac;
+	lightdata.area = { FVector3(glseg.x1, lowest, glseg.y1), along, upwards, length, highest - lowest, false };
+
+	auto addLight = [&](FDynamicLight *light)
 	{
-		// Polobject segs cannot be checked per sidedef so use the subsector instead.
-		for(FDynamicLight * lightsource : sub->section->dlist)
-		{
-			// lights out of the frustum light nothing visible (hw_culling.h)
-			if (lightsource->IsActive() && !lightsource->DontLightMap() && di->mFrustum.LightVisible(lightsource, seg->frontsector->PortalGroup, di->Viewpoint.TicFrac))
-			{
-				iter_dlight++;
+		// lights out of the frustum light nothing visible (hw_culling.h)
+		if (!di->mFrustum.LightVisible(light, portalgroup, ticFrac)) return;
+		iter_dlight++;
+		if (light->GetRadius() > 0.f && LightReachesRect(light, portalgroup, ticFrac, origin, along, length, upwards, lowest, highest))
+			draw_dlight += GetLight(lightdata, portalgroup, p, light, true, ticFrac);
+	};
 
-				DVector3 posrel = lightsource->PosRelative(seg->frontsector->PortalGroup);
-				float x = posrel.X;
-				float y = posrel.Y;
-				float z = posrel.Z;
-				float dist = fabsf(p.DistToPoint(x, z, y));
-				float radius = lightsource->GetRadius();
-				float scale = 1.0f / ((2.f * radius) - dist);
-				FVector3 fn, pos;
-
-				if (radius > 0.f && dist < radius)
-				{
-					FVector3 nearPt, up, right;
-
-					pos = { x, z, y };
-					fn = p.Normal();
-
-					fn.GetRightUp(right, up);
-
-					FVector3 tmpVec = fn * dist;
-					nearPt = pos + tmpVec;
-
-					FVector3 t1;
-					int outcnt[4]={0,0,0,0};
-					texcoord tcs[4];
-
-					// do a quick check whether the light touches this polygon
-					for(int i=0;i<4;i++)
-					{
-						t1 = FVector3(&vtx[i*3]);
-						FVector3 nearToVert = t1 - nearPt;
-						tcs[i].u = ((nearToVert | right) * scale) + 0.5f;
-						tcs[i].v = ((nearToVert | up) * scale) + 0.5f;
-
-						if (tcs[i].u<0) outcnt[0]++;
-						if (tcs[i].u>1) outcnt[1]++;
-						if (tcs[i].v<0) outcnt[2]++;
-						if (tcs[i].v>1) outcnt[3]++;
-
-					}
-					if (outcnt[0]!=4 && outcnt[1]!=4 && outcnt[2]!=4 && outcnt[3]!=4)
-					{
-						draw_dlight += GetLight(lightdata, seg->frontsector->PortalGroup, p, lightsource, true, di->Viewpoint.TicFrac);
-					}
-				}
-			}
-		}
-	}
-	else
+	// Polobject segs cannot be checked per sidedef so use the subsector instead.
+	auto &lights = ((seg->sidedef->Flags & WALLF_POLYOBJ) && sub) ? sub->section->dlist : seg->sidedef->dlist;
+	for (FDynamicLight *light : lights)
 	{
-		for(FDynamicLight * lightsource : seg->sidedef->dlist)
-		{
-			// lights out of the frustum light nothing visible (hw_culling.h)
-			if (lightsource->IsActive() && !lightsource->DontLightMap() && di->mFrustum.LightVisible(lightsource, seg->frontsector->PortalGroup, di->Viewpoint.TicFrac))
-			{
-				iter_dlight++;
-
-				DVector3 posrel = lightsource->PosRelative(seg->frontsector->PortalGroup);
-				float x = posrel.X;
-				float y = posrel.Y;
-				float z = posrel.Z;
-				float dist = fabsf(p.DistToPoint(x, z, y));
-				float radius = lightsource->GetRadius();
-				float scale = 1.0f / ((2.f * radius) - dist);
-				FVector3 fn, pos;
-
-				if (radius > 0.f && dist < radius)
-				{
-					FVector3 nearPt, up, right;
-
-					pos = { x, z, y };
-					fn = p.Normal();
-
-					fn.GetRightUp(right, up);
-
-					FVector3 tmpVec = fn * dist;
-					nearPt = pos + tmpVec;
-
-					FVector3 t1;
-					int outcnt[4]={0,0,0,0};
-					texcoord tcs[4];
-
-					// do a quick check whether the light touches this polygon
-					for(int i=0;i<4;i++)
-					{
-						t1 = FVector3(&vtx[i*3]);
-						FVector3 nearToVert = t1 - nearPt;
-						tcs[i].u = ((nearToVert | right) * scale) + 0.5f;
-						tcs[i].v = ((nearToVert | up) * scale) + 0.5f;
-
-						if (tcs[i].u<0) outcnt[0]++;
-						if (tcs[i].u>1) outcnt[1]++;
-						if (tcs[i].v<0) outcnt[2]++;
-						if (tcs[i].v>1) outcnt[3]++;
-
-					}
-					if (outcnt[0]!=4 && outcnt[1]!=4 && outcnt[2]!=4 && outcnt[3]!=4)
-					{
-						draw_dlight += GetLight(lightdata, seg->frontsector->PortalGroup, p, lightsource, true, di->Viewpoint.TicFrac);
-					}
-				}
-			}
-		}
+		if (light->IsActive() && !light->DontLightMap()) addLight(light);
 	}
-
 
 	// @Cockatrice - Add any player lights to every flat. This is a hack to prevent the big hit to CPU power by constantly linking and unlinking moving spotlights
 	// BRUTE FORCE FOR NOW: TODO: Keep a list of player lights!
 	AActor* mo = players[consoleplayer].mo;
 	if (mo) {
-		for(auto *light : di->Level->playerLights) {
+		for (auto *light : di->Level->playerLights) {
 			// (no sector: not placed yet, made or recreated this tic)
-			if (!light->IsActive() || !light->Sector || light->DontLightMap() || !light->target || light->target->master != mo) {
-				continue;
-			}
-			if (!di->mFrustum.LightVisible(light, seg->frontsector->PortalGroup, di->Viewpoint.TicFrac)) continue;
-
-			iter_dlight++;
-
-			DVector3 posrel = light->PosRelative(seg->frontsector->PortalGroup);
-			float x = posrel.X;
-			float y = posrel.Y;
-			float z = posrel.Z;
-			float dist = fabsf(p.DistToPoint(x, z, y));
-			float radius = light->GetRadius();
-			float scale = 1.0f / ((2.f * radius) - dist);
-			FVector3 fn, pos;
-
-			if (radius > 0.f && dist < radius)
-			{
-				FVector3 nearPt, up, right;
-
-				pos = { x, z, y };
-				fn = p.Normal();
-
-				fn.GetRightUp(right, up);
-
-				FVector3 tmpVec = fn * dist;
-				nearPt = pos + tmpVec;
-
-				FVector3 t1;
-				int outcnt[4] = { 0,0,0,0 };
-				texcoord tcs[4];
-
-				// do a quick check whether the light touches this polygon
-				for (int i = 0; i < 4; i++)
-				{
-					t1 = FVector3(&vtx[i * 3]);
-					FVector3 nearToVert = t1 - nearPt;
-					tcs[i].u = ((nearToVert | right) * scale) + 0.5f;
-					tcs[i].v = ((nearToVert | up) * scale) + 0.5f;
-
-					if (tcs[i].u < 0) outcnt[0]++;
-					if (tcs[i].u > 1) outcnt[1]++;
-					if (tcs[i].v < 0) outcnt[2]++;
-					if (tcs[i].v > 1) outcnt[3]++;
-
-				}
-				if (outcnt[0] != 4 && outcnt[1] != 4 && outcnt[2] != 4 && outcnt[3] != 4)
-				{
-					draw_dlight += GetLight(lightdata, seg->frontsector->PortalGroup, p, light, true, di->Viewpoint.TicFrac);
-				}
-			}
+			if (light->IsActive() && light->Sector && !light->DontLightMap() && light->target && light->target->master == mo) addLight(light);
 		}
 	}
 

@@ -62,6 +62,7 @@
 #include "hw_batching.h"
 #include "gl_shader.h"
 #include "hw_shadowmap_texpath.h"
+#include "hwrenderer/postprocessing/hw_postprocess_cvars.h"
 #ifdef __ANDROID__
 #include <malloc.h>
 #include <unistd.h>
@@ -1736,12 +1737,20 @@ FRenderState* OpenGLFrameBuffer::RenderState()
 	return &gl_RenderState;
 }
 
+bool OpenGLFrameBuffer::GBufferEndsWithSSAO()
+{
+	return gl.esversion > 0 && gl_tilepost;
+}
+
 void OpenGLFrameBuffer::AmbientOccludeScene(float m5)
 {
+	// (the pass type is the normal one already when no portal needs the G-buffer any more, HWDrawInfo::DrawScene: the rest
+	// of the scene goes into the frame buffer without it, on a tiler in the same render pass as the occlusion's blend)
+	const bool gbuffer = gl_RenderState.GetPassType() == GBUFFER_PASS;
 	gl_RenderState.EnableDrawBuffers(1);
-	GLRenderer->AmbientOccludeScene(m5);
+	GLRenderer->AmbientOccludeScene(m5, !gbuffer);
 	glViewport(screen->mSceneViewport.left, mSceneViewport.top, mSceneViewport.width, mSceneViewport.height);
-	GLRenderer->mBuffers->BindSceneFB(true);
+	GLRenderer->mBuffers->BindSceneFB(gbuffer);
 	gl_RenderState.EnableDrawBuffers(gl_RenderState.GetPassDrawBufferCount());
 	gl_RenderState.Apply();
 }

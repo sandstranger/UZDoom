@@ -101,7 +101,7 @@ public:
 	void PresentStereo();
 	void RenderScreenQuad();
 	void PostProcessScene(int fixedcm, float flash, const std::function<void()> &afterBloomDrawEndScene2D);
-	void AmbientOccludeScene(float m5);
+	void AmbientOccludeScene(float m5, bool gbufferDone);
 	void ClearTonemapPalette();
 	void BlurScene(float gameinfobluramount, bool force = false);
 	void CopyToBackbuffer(const IntRect *bounds, bool applyGamma);
@@ -110,18 +110,18 @@ public:
 	void BeginFrame();
 
 	// Window frames (gl_postprocess.cpp): how much of the frame about to be drawn can go into the window (2 all of
-	// it, 1 the last pass of its post process and what follows it: the window tail, 0 nothing), and the draws a
-	// window frame makes at the end of its pass reading each pixel where it is (framebuffer fetch): the special
-	// colormap, the present's colour mapping. False when they drew nothing.
+	// it, 1 the last pass of its post process and what follows it: the window tail, 3 the menu's blur and what follows
+	// it, 0 nothing), and the present's colour mapping, which a window frame draws at the end of its pass reading each
+	// pixel where it is (framebuffer fetch). False when it drew nothing.
 	int WindowOutputWanted();
 	bool mWindowTailWanted = false;	// this frame's post process may end in the window (PPRenderState::FinalOutputToWindow)
-	bool ColormapWindowInPlace(int fixedcm, float flash);
+	bool mWindowBlurWanted = false;	// the menu's blur may
 	bool ColorMapWindowInPlace();
 	bool mForceFrameTarget = false;	// the frame a wipe starts in: its end screen is read from the pipeline
 	int mFramesSinceTarget = 0;
-	unsigned int mFetchPrograms[2] = {};	// the colour mapping, the colormap
-	int mFetchUniforms[2][8] = {};
-	bool mFetchFailed[2] = {};
+	unsigned int mFetchProgram = 0;	// the colour mapping
+	int mFetchUniforms[8] = {};
+	bool mFetchFailed = false;
 
 	bool StartOffscreen();
 	void EndOffscreen();

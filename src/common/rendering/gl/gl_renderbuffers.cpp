@@ -31,6 +31,8 @@
 #include "gl_postprocessstate.h"
 #include "gl_shaderprogram.h"
 #include "gl_buffers.h"
+#include "hwrenderer/postprocessing/hw_postprocess_cvars.h"
+#include "hwrenderer/postprocessing/hw_tilemaps.h"
 
 #include <algorithm>
 #include <random>
@@ -1326,9 +1328,67 @@ FShaderProgram *GLPPRenderState::GetGLShader(PPShader *shader)
 //
 //==========================================================================
 
+static TilePixelMaps tilePixelMaps;
+
+GLPPRenderState::GLPPRenderState(FGLRenderBuffers *buffers) : buffers(buffers)
+{
+	TilePasses = gl.esversion > 0 && gl_tilepost;
+	InPlaceMaps = TilePasses && MapsAvailable();
+}
+
+bool GLPPRenderState::MapsAvailable()
+{
+	return gl.esversion > 0 && gl.framebufferFetch != 0 && !tilePixelMaps.Failed();
+}
+
+void GLPPRenderState::ClearMaps()
+{
+	tilePixelMaps.Clear();
+}
+
+//==========================================================================
+//
+// A color map over the current image, in the render pass that is drawing it
+// (the window's or the pipeline frame buffer's)
+//
+//==========================================================================
+
+bool GLPPRenderState::MapInPlace(PPPixelMap map, const ColormapUniforms *colormap, PPTexture *palette)
+{
+	FGLPostProcessState savedState;
+	if (!tilePixelMaps.Use(map, gl.framebufferFetch))
+	{
+		InPlaceMaps = false;
+		return false;
+	}
+	if (palette)
+	{
+		savedState.SaveTextureBindings(TilePixelMaps::PaletteUnit + 1);
+		GetGLTexture(palette)->Tex.Bind(TilePixelMaps::PaletteUnit, GL_NEAREST, GL_CLAMP_TO_EDGE);
+	}
+	if (colormap) tilePixelMaps.SetColormap(*colormap);
+
+	buffers->BindCurrentFB();
+	Viewport = screen->mScreenViewport;
+	glViewport(Viewport.left, Viewport.top, Viewport.width, Viewport.height);
+	glDisable(GL_BLEND);
+	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+	if (gl.framebufferFetch == 2)
+	{
+		// non-coherent: what the pass drew so far, visible to the read
+		typedef void (APIENTRY *FETCHBARRIER)(void);
+		((FETCHBARRIER)gl.pFramebufferFetchBarrier)();
+	}
+	GLRenderer->RenderScreenQuad();
+	return true;
+}
+
 void GLPPRenderState::Draw()
 {
 	FGLPostProcessState savedState;
+
+	// The scene's depth is done once the effects begin: a tiler drops it with the frame buffer the first pass leaves.
+	if (TilePasses && !KeepSceneDepth) buffers->InvalidateBoundDepth();
 
 	// Bind input textures
 	for (unsigned int index = 0; index < Textures.Size(); index++)
@@ -1467,28 +1527,50 @@ void GLPPRenderState::Draw()
 	{
 		if (!shader->Uniforms)
 			shader->Uniforms.reset(screen->CreateDataBuffer(POSTPROCESS_BINDINGPOINT, false, false));
-		shader->Uniforms->SetData(Uniforms.Data.Size(), Uniforms.Data.Data(), BufferUsageType::Static);
+		// (a buffer the GPU still reads would be replaced by a new one: only for values that changed)
+		if (shader->UniformData.Size() != Uniforms.Data.Size() || memcmp(shader->UniformData.Data(), Uniforms.Data.Data(), Uniforms.Data.Size()) != 0)
+		{
+			shader->Uniforms->SetData(Uniforms.Data.Size(), Uniforms.Data.Data(), BufferUsageType::Static);
+			shader->UniformData = Uniforms.Data;
+		}
 		static_cast<GLDataBuffer*>(shader->Uniforms.get())->BindBase();
 	}
 
 	// Set shader
 	shader->Bind();
 
-	GLuint program = shader->Handle();
-	GLint timeDeltaLoc = glGetUniformLocation(program, "InputTimeDelta");
-	if (timeDeltaLoc != -1)
-		glUniform1f(timeDeltaLoc, TimeDelta);
-
-	GLint timeLoc = glGetUniformLocation(program, "InputTime");
-	if (timeLoc != -1)
-		glUniform1f(timeLoc, Time);
-
-	GLint timeGameLoc = glGetUniformLocation(program, "InputTimeGame");
-	if (timeGameLoc != -1)
-		glUniform1f(timeGameLoc, TimeGame);
+	if (!shader->TimeLocsKnown)
+	{
+		GLuint program = shader->Handle();
+		shader->TimeDeltaLoc = glGetUniformLocation(program, "InputTimeDelta");
+		shader->TimeLoc = glGetUniformLocation(program, "InputTime");
+		shader->TimeGameLoc = glGetUniformLocation(program, "InputTimeGame");
+		shader->TimeLocsKnown = true;
+	}
+	if (shader->TimeDeltaLoc != -1) glUniform1f(shader->TimeDeltaLoc, TimeDelta);
+	if (shader->TimeLoc != -1) glUniform1f(shader->TimeLoc, Time);
+	if (shader->TimeGameLoc != -1) glUniform1f(shader->TimeGameLoc, TimeGame);
 
 	// Draw the screen quad
-	GLRenderer->RenderScreenQuad();
+	if (WriteDepth)
+	{
+		// gl_FragDepth, over the whole viewport (the guard turns the test back on if the scene had it)
+		GLint depthFunc = GL_LESS;
+		GLboolean depthMask = GL_TRUE;
+		glGetIntegerv(GL_DEPTH_FUNC, &depthFunc);
+		glGetBooleanv(GL_DEPTH_WRITEMASK, &depthMask);
+		glEnable(GL_DEPTH_TEST);
+		glDepthFunc(GL_ALWAYS);
+		glDepthMask(GL_TRUE);
+		GLRenderer->RenderScreenQuad();
+		glDepthMask(depthMask);
+		glDepthFunc(depthFunc);
+		glDisable(GL_DEPTH_TEST);
+	}
+	else
+	{
+		GLRenderer->RenderScreenQuad();
+	}
 
 	// Advance to next PP texture if our output was sent there
 	if (Output.Type == PPTextureType::NextPipelineTexture)

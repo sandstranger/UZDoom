@@ -328,7 +328,7 @@ bool FShader::Load(const char * name, const char * vert_prog_lump_, const char *
 	i_data += R"(
 
 		// light buffers
-		uniform vec4 lights[MAXIMUM_LIGHT_VECTORS];
+		uniform vec4 lights[MAXIMUM_LIGHT_VECTORS + LIGHT_GRID_VECTORS];
 
 		// bone matrix buffers
 		uniform mat4 bones[MAXIMUM_LIGHT_VECTORS];
@@ -873,6 +873,7 @@ static FString VariantConfig(const ShaderFlavourData &flavour)
 	FString variantConfig = "\n";
 
 	variantConfig.AppendFormat("#define MAXIMUM_LIGHT_VECTORS %d\n", gles.numlightvectors);
+	variantConfig.AppendFormat("#define DEF_LIGHT_GRID %d\n#define LIGHT_GRID_VECTORS %d\n", flavour.lightGrid ? 1 : 0, flavour.lightGrid ? FDynLightData::GridVectors(gles.maxlights) : 0);
 	variantConfig.AppendFormat("#define DEF_TEXTURE_MODE %d\n", flavour.textureMode);
 	variantConfig.AppendFormat("#define DEF_TEXTURE_FLAGS %d\n", flavour.texFlags);
 	variantConfig.AppendFormat("#define DEF_BLEND_FLAGS %d\n", flavour.blendFlags & 0x7);
@@ -919,7 +920,7 @@ static FString VariantConfig(const ShaderFlavourData &flavour)
 }
 
 // A flavour as it is written to the list of the variants used (variants.txt), every field in full
-static const int FlavourFieldCount = 25;
+static const int FlavourFieldCount = 26;
 
 static void FlavourToInts(const ShaderFlavourData &f, int *v)
 {
@@ -936,6 +937,7 @@ static void FlavourToInts(const ShaderFlavourData &f, int *v)
 #endif
 	v[i++] = f.hasSpotLight; v[i++] = f.paletteInterpolate; v[i++] = f.instancing;
 	v[i++] = f.lightBlendMode; v[i++] = f.vanillaLighting; v[i++] = f.lightmaps;
+	v[i++] = f.lightGrid;
 	assert(i == FlavourFieldCount);
 }
 
@@ -954,6 +956,7 @@ static void FlavourFromInts(const int *v, ShaderFlavourData &f)
 #endif
 	f.hasSpotLight = v[i++] != 0; f.paletteInterpolate = v[i++] != 0; f.instancing = v[i++];
 	f.lightBlendMode = v[i++]; f.vanillaLighting = v[i++] != 0; f.lightmaps = v[i++] != 0;
+	f.lightGrid = v[i++] != 0;
 	assert(i == FlavourFieldCount);
 }
 

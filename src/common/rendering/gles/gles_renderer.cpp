@@ -94,6 +94,7 @@ FGLRenderer::~FGLRenderer()
 	mBuffers = mSaveBuffers = mScreenBuffers = nullptr;
 	if (mPresentShader) delete mPresentShader;
 	if (mFetchPresentProgram != 0) glDeleteProgram(mFetchPresentProgram);
+	GLPPRenderState::ClearMaps();
 }
 
 //===========================================================================
@@ -296,6 +297,7 @@ void FGLRenderer::BeginFrame()
 	const int windowOutput = WindowOutputWanted();
 	mScreenBuffers->SetWindowFrame(windowOutput == 2);
 	mWindowTailWanted = windowOutput == 1;
+	mWindowBlurWanted = windowOutput == 3;
 }
 
 }

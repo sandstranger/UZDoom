@@ -115,10 +115,8 @@ FGLRenderer::~FGLRenderer()
 	}
 	if (mBuffers) delete mBuffers;
 	if (mSaveBuffers) delete mSaveBuffers;
-	for (unsigned int program : mFetchPrograms)
-	{
-		if (program != 0) glDeleteProgram(program);
-	}
+	if (mFetchProgram != 0) glDeleteProgram(mFetchProgram);
+	GLPPRenderState::ClearMaps();
 	if (mPresentShader) delete mPresentShader;
 	if (mPresent3dCheckerShader) delete mPresent3dCheckerShader;
 	if (mPresent3dColumnShader) delete mPresent3dColumnShader;
@@ -225,6 +223,7 @@ void FGLRenderer::BeginFrame()
 	const int windowOutput = WindowOutputWanted();
 	mScreenBuffers->SetWindowFrame(windowOutput == 2);
 	mWindowTailWanted = windowOutput == 1;
+	mWindowBlurWanted = windowOutput == 3;
 }
 
 }

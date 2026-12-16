@@ -17,39 +17,22 @@
 
 vec3 lightContribution(int i, vec3 normal)
 {
-	vec4 lightpos = lights[i];
-	vec4 lightcolor = lights[i+1];
-	vec4 lightspot1 = lights[i+2];
-	vec4 lightspot2 = lights[i+3];
+	vec3 lightdir;
+	float attenuation = lightReach(i, lightdir);
+	if (attenuation <= 0.0)
+		return vec3(0.0); // Early out lights touching surface but not this fragment
 
-	float lightdistance = distance(lightpos.xyz, pixelpos.xyz);
-
-	//if (lightpos.w < lightdistance)
-	//	return vec3(0.0); // Early out lights touching surface but not this fragment
-
-	vec3 lightdir = normalize(lightpos.xyz - pixelpos.xyz);
 	float dotprod = dot(normal, lightdir);
-
 	if (dotprod < -0.0001) return vec3(0.0);	// light hits from the backside. This can happen with full sector light lists and must be rejected for all cases. Note that this can cause precision issues.
 
-	float attenuation = clamp((lightpos.w - lightdistance) / lightpos.w, 0.0, 1.0);
-
-
-#if (DEF_HAS_SPOTLIGHT == 1) // Only perform test below if there are ANY spot lights on this surface.
-
-	if (lightspot1.w == 1.0)
-		attenuation *= spotLightAttenuation(lightpos, lightspot1.xyz, lightspot2.x, lightspot2.y);
-
-#endif
-
+	vec4 lightcolor = lights[i+1];
 	if (lightcolor.a < 0.0) // Sign bit is the attenuated light flag
-	{
 		attenuation *= clamp(dotprod, 0.0, 1.0);
-	}
+
 	if (attenuation <= 0.0)
 		return vec3(0.0);	// no shadow map lookups where the light does not reach
-	attenuation *= shadowAttenuation(lightpos, lightcolor.a);
-	return lightcolor.rgb * attenuation;
+
+	return lightcolor.rgb * (attenuation * shadowAttenuation(lights[i], lightcolor.a));
 }
 
 
@@ -58,6 +41,18 @@ vec3 ProcessMaterialLight(Material material, vec3 color)
 	vec4 dynlight = uDynLightColor + uLightProbeColor;
 	vec3 normal = material.Normal;
 
+#if (DEF_LIGHT_GRID == 1)
+	// many lights: those of this part of the surface
+	vec4 addlight = vec4(0.0);
+	FOR_LIGHTS_OF_CELL(uLightRange.x, uLightRange.w)
+	{
+		int i = LIGHT_OF_CELL(uLightRange.x);
+		vec3 light = lightContribution(i, normal);
+		if (i < uLightRange.y) dynlight.rgb += light;
+		else if (i < uLightRange.z) dynlight.rgb -= light;
+		else addlight.rgb += light;
+	}
+#else
 #if (DEF_DYNAMIC_LIGHTS_MOD == 1)
 	// modulated lights
 
@@ -104,6 +99,7 @@ vec3 ProcessMaterialLight(Material material, vec3 color)
 
 	#endif
 #endif
+#endif
 
 #if (DEF_LIGHT_BLEND_MODE == 1)
 	// COLOR_CORRECT_CLAMPING
@@ -117,6 +113,7 @@ vec3 ProcessMaterialLight(Material material, vec3 color)
 #endif
 
 #if (DEF_DYNAMIC_LIGHTS_ADD == 1)
+#if (DEF_LIGHT_GRID != 1)
 	vec4 addlight = vec4(0.0,0.0,0.0,0.0);
 
 	// additive lights
@@ -138,6 +135,7 @@ vec3 ProcessMaterialLight(Material material, vec3 color)
 		}
 
 	#endif
+#endif
 
 	frag = clamp(frag + desaturate(addlight).rgb, 0.0, 1.0);
 #endif
