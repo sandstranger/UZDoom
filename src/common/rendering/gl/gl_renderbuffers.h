@@ -204,7 +204,7 @@ public:
 
 	void BindCurrentTexture(int index, int filter = GL_NEAREST, int wrap = GL_CLAMP_TO_EDGE);
 	void BindCurrentFB();
-	void BindNextFB();
+	bool BindNextFB();
 	void NextTexture();
 
 	PPGLFrameBuffer GetCurrentFB() const { return mPipelineFB[mCurrentPipelineTexture]; }

@@ -1165,10 +1165,12 @@ void FGLRenderBuffers::InvalidateBoundDepth()
 //
 //==========================================================================
 
-void FGLRenderBuffers::BindNextFB()
+// true: it was made, and cleared, here
+bool FGLRenderBuffers::BindNextFB()
 {
 	int out = (mCurrentPipelineTexture + 1) % NumPipelineTextures;
-	if (!mPipelineTexture[out])
+	const bool made = !mPipelineTexture[out];
+	if (made)
 	{
 		// first ping-pong pass: create the second pipeline texture without disturbing the
 		// texture bindings the post-process pass has already set up
@@ -1181,6 +1183,7 @@ void FGLRenderBuffers::BindNextFB()
 	}
 	rtStatsGL.fboBinds++;
 	mPipelineFB[out].Bind();
+	return made;
 }
 
 //==========================================================================
@@ -1259,7 +1262,13 @@ PPGLTextureBackend *GLPPRenderState::GetGLTexture(PPTexture *texture)
 {
 	if (!texture->Backend)
 	{
-		FGLPostProcessState savedState;
+		// The pass that needs the texture may have bound its inputs already: making one binds it, over whatever the active unit
+		// holds, and a nested FGLPostProcessState puts nothing back. A pass whose target was made here read that target, not yet
+		// written, for its first input: stripes of raw tile memory over the scene in every frame that made the effects' textures
+		// anew (after a savegame's picture, with the autosave of a new level).
+		GLint activeTex = GL_TEXTURE0, textureBinding = 0;
+		glGetIntegerv(GL_ACTIVE_TEXTURE, &activeTex);
+		glGetIntegerv(GL_TEXTURE_BINDING_2D, &textureBinding);
 
 		auto backend = std::make_unique<PPGLTextureBackend>();
 
@@ -1284,6 +1293,9 @@ PPGLTextureBackend *GLPPRenderState::GetGLTexture(PPTexture *texture)
 			backend->Tex = buffers->Create2DTexture("PPTexture", glformat, texture->Width, texture->Height, texture->Data.get());
 		else
 			backend->Tex = buffers->Create2DTexture("PPTexture", glformat, texture->Width, texture->Height);
+
+		glActiveTexture(activeTex);
+		glBindTexture(GL_TEXTURE_2D, textureBinding);
 
 		texture->Backend = std::move(backend);
 	}
@@ -1433,6 +1445,7 @@ void GLPPRenderState::Draw()
 	}
 
 	// Set render target
+	bool madeTarget = false;	// its frame buffer was made here, and cleared: nothing to load, nothing to throw away
 	switch (Output.Type)
 	{
 	default:
@@ -1444,14 +1457,17 @@ void GLPPRenderState::Draw()
 		break;
 
 	case PPTextureType::NextPipelineTexture:
-		buffers->BindNextFB();
+		madeTarget = buffers->BindNextFB();
 		break;
 
 	case PPTextureType::PPTexture:
 		if (GetGLTexture(Output.Texture)->FB)
 			GetGLTexture(Output.Texture)->FB.Bind();
 		else
+		{
 			GetGLTexture(Output.Texture)->FB = buffers->CreateFrameBuffer("PPTextureFB"/*Output.Texture.GetChars()*/, GetGLTexture(Output.Texture)->Tex);
+			madeTarget = true;
+		}
 		break;
 
 	case PPTextureType::SceneColor:
@@ -1486,7 +1502,7 @@ void GLPPRenderState::Draw()
 	// Tile-based GPUs: a pass that writes every pixel of its target without blending needs none of
 	// the old contents loaded into tile memory - nor the pipeline depth/stencil, which no
 	// post-process pass uses (HUD models clear it before drawing).
-	if (opaque && (gl.flags & RFL_INVALIDATE_BUFFER) && Viewport.left == 0 && Viewport.top == 0)
+	if (opaque && !madeTarget && (gl.flags & RFL_INVALIDATE_BUFFER) && Viewport.left == 0 && Viewport.top == 0)
 	{
 		int width = 0, height = 0;
 		bool pipeline = false, readsOutput = false;

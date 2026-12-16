@@ -657,7 +657,7 @@ void PPCameraExposure::Render(PPRenderState *renderstate, int sceneWidth, int sc
 	renderstate->Viewport.height = 1;
 	renderstate->SetInputTexture(0, &ExposureLevels.back().Texture, PPFilterMode::Linear);
 	renderstate->SetOutputTexture(&CameraTexture);
-	if (!FirstExposureFrame)
+	if (!FirstExposureFrame && CameraTexture.Backend)
 		renderstate->SetAlphaBlend();
 	else
 		renderstate->SetNoBlend();
@@ -698,8 +698,12 @@ void PPCameraExposure::RenderTiles(PPRenderState *renderstate, int sceneWidth, i
 			width = max((width + 2) / 4, 1);
 			height = max((height + 2) / 4, 1);
 		}
-		TileFirstFrame = true;
 	}
+
+	// The exposure is one value, whatever the size of the scene it was measured in: a savegame's picture or a new
+	// resolution goes on from it (starting over made the bloom jump after every save). Nothing to go on from only when
+	// its texture does not exist: the first frame, or a renderer started anew.
+	const bool firstFrame = !TileCamera[TileCameraIndex].Backend;
 
 	ExposureTileUniforms uniforms = {};
 	uniforms.Scale = screen->SceneScale();
@@ -707,7 +711,7 @@ void PPCameraExposure::RenderTiles(PPRenderState *renderstate, int sceneWidth, i
 	uniforms.ExposureBase = gl_exposure_base;
 	uniforms.ExposureMin = gl_exposure_min;
 	uniforms.ExposureScale = gl_exposure_scale;
-	uniforms.ExposureSpeed = TileFirstFrame ? 1.f : clamp<float>(gl_exposure_speed, 0.f, 1.f);
+	uniforms.ExposureSpeed = firstFrame ? 1.f : clamp<float>(gl_exposure_speed, 0.f, 1.f);
 
 	for (size_t i = 0; i < TileLevels.size(); i++)
 	{
@@ -743,8 +747,6 @@ void PPCameraExposure::RenderTiles(PPRenderState *renderstate, int sceneWidth, i
 	renderstate->SetOutputTexture(&TileCamera[TileCameraIndex]);
 	renderstate->SetNoBlend();
 	renderstate->Draw();
-
-	TileFirstFrame = false;
 }
 
 void PPCameraExposure::UpdateTextures(int width, int height)

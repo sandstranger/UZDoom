@@ -1200,7 +1200,13 @@ static bool UseMSRTT()
 	{
 		if (!texture->Backend)
 		{
-			FGLPostProcessState savedState;
+			// The pass that needs the texture may have bound its inputs already: making one binds it, over whatever the active unit
+			// holds, and a nested FGLPostProcessState puts nothing back. A pass whose target was made here read that target, not yet
+			// written, for its first input: stripes of raw tile memory over the scene in every frame that made the effects' textures
+			// anew (after a savegame's picture, with the autosave of a new level).
+			GLint activeTex = GL_TEXTURE0, textureBinding = 0;
+			glGetIntegerv(GL_ACTIVE_TEXTURE, &activeTex);
+			glGetIntegerv(GL_TEXTURE_BINDING_2D, &textureBinding);
 
 			auto backend = std::make_unique<PPGLTextureBackend>();
 
@@ -1220,6 +1226,9 @@ static bool UseMSRTT()
 			}
 
 			backend->Tex = buffers->CreatePPTexture(glformat, texture->Width, texture->Height, texture->Data.get());
+
+			glActiveTexture(activeTex);
+			glBindTexture(GL_TEXTURE_2D, textureBinding);
 			texture->Backend = std::move(backend);
 		}
 		auto glbackend = static_cast<PPGLTextureBackend*>(texture->Backend.get());
@@ -1383,6 +1392,7 @@ static bool UseMSRTT()
 		}
 
 		// Set render target
+		bool madeTarget = false;	// its frame buffer was made here, and cleared: nothing to load, nothing to throw away
 		switch (Output.Type)
 		{
 		default:
@@ -1404,7 +1414,10 @@ static bool UseMSRTT()
 			if (backend->FB)
 				backend->FB.Bind();
 			else
+			{
 				backend->FB = buffers->CreateFrameBuffer("PPTextureFB", backend->Tex);
+				madeTarget = true;
+			}
 			break;
 		}
 
@@ -1435,7 +1448,7 @@ static bool UseMSRTT()
 
 		// Tile-based GPUs: a pass that writes every pixel of its target without blending needs none
 		// of the old contents loaded into tile memory, nor the pipeline depth/stencil.
-		if (opaque && Viewport.left == 0 && Viewport.top == 0 && (Output.Type == PPTextureType::NextPipelineTexture || Output.Type == PPTextureType::PPTexture))
+		if (opaque && !madeTarget && Viewport.left == 0 && Viewport.top == 0 && (Output.Type == PPTextureType::NextPipelineTexture || Output.Type == PPTextureType::PPTexture))
 		{
 			const bool pipeline = Output.Type == PPTextureType::NextPipelineTexture;
 			const int width = pipeline ? buffers->GetWidth() : Output.Texture->Width;

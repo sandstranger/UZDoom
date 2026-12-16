@@ -662,7 +662,6 @@ private:
 	PPTexture TileCamera[2] = { { 1, 1, PixelFormat::R32f }, { 1, 1, PixelFormat::R32f } };
 	int TileCameraIndex = 0;
 	int TileWidth = 0, TileHeight = 0;
-	bool TileFirstFrame = true;
 	std::vector<PPExposureLevel> TileLevels;
 	PPShader TileExtract = { "shaders/pp/exposure_tile.fp", "#define EXTRACT\n", ExposureTileUniforms::Desc() };
 	PPShader TileAverage = { "shaders/pp/exposure_tile.fp", "", {} };
