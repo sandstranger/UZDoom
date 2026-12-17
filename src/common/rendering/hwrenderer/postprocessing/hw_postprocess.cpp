@@ -671,8 +671,9 @@ void PPCameraExposure::Render(PPRenderState *renderstate, int sceneWidth, int sc
 //-----------------------------------------------------------------------------
 //
 // The exposure for tile based GPUs: the scene to an eighth in one pass, then a
-// quarter a pass, and the last few pixels with the adaptation: 5 passes for a
-// 2400x1080 scene instead of 13 (exposure_tile.fp)
+// 32nd a pass, and the last pixels (32 x 32 at most) with the adaptation: 3
+// passes for any scene up to 4K instead of 13 (5 with a quarter a pass)
+// (exposure_tile.fp)
 //
 //-----------------------------------------------------------------------------
 
@@ -694,9 +695,9 @@ void PPCameraExposure::RenderTiles(PPRenderState *renderstate, int sceneWidth, i
 			level.Viewport.height = height;
 			level.Texture = { width, height, PixelFormat::R16f };
 			TileLevels.push_back(std::move(level));
-			if (width <= 6 && height <= 6) break;
-			width = max((width + 2) / 4, 1);
-			height = max((height + 2) / 4, 1);
+			if (width <= 32 && height <= 32) break;
+			width = max((width + 16) / 32, 1);
+			height = max((height + 16) / 32, 1);
 		}
 	}
 
