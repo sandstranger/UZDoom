@@ -114,7 +114,7 @@ int FGLRenderer::WindowOutputWanted()
 	}
 	// the present's colour mapping, after the 2D: nothing to do at the defaults or with the hardware's gamma ramp,
 	// else a draw reading each pixel in place
-	window = window && (PresentNeutral() || framebuffer->IsHWGammaActive() || gl.framebufferFetch != 0);
+	window = window && (PresentNeutral() || framebuffer->IsHWGammaActive() || (gl.framebufferFetch != 0 && !mFetchFailed));
 	// The wipe's start screen is the pipeline's last image: a frame through it every half second at 60 fps, and when
 	// the game is about to change its state (a wipe follows that)
 	if (window && (gameaction != ga_nothing || ++mFramesSinceTarget >= 30))
@@ -202,7 +202,9 @@ bool FGLRenderer::ColorMapWindowInPlace()
 {
 	if (PresentNeutral() || framebuffer->IsHWGammaActive())
 		return false;
-	if (mFetchFailed || (mFetchProgram == 0 && !(mFetchFailed = !BuildFetchProgram(mFetchProgram, mFetchUniforms))))
+	if (mFetchProgram == 0 && !mFetchFailed)
+		mFetchFailed = !BuildFetchProgram(mFetchProgram, mFetchUniforms);
+	if (mFetchFailed)
 		return false;
 	FGLPostProcessState savedState;
 	savedState.SaveTextureBindings(2);

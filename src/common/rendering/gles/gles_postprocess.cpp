@@ -120,7 +120,7 @@ int FGLRenderer::WindowOutputWanted()
 	}
 	// the present's colour mapping, after the 2D: nothing to do at the defaults or with the hardware's gamma ramp,
 	// else a draw reading each pixel in place
-	window = window && (PresentNeutral() || framebuffer->IsHWGammaActive() || FetchColorMapAvailable());
+	window = window && (PresentNeutral() || framebuffer->IsHWGammaActive() || (FetchColorMapAvailable() && !mFetchPresentFailed));
 	// The wipe's start screen is the scene texture's last image: a frame through it every half second at 60 fps, and
 	// when the game is about to change its state (a wipe follows that)
 	if (window && (gameaction != ga_nothing || ++mFramesSinceTarget >= 30))
