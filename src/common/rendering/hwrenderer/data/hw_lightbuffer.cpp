@@ -71,6 +71,7 @@ FLightBuffer::~FLightBuffer()
 void FLightBuffer::Clear()
 {
 	mIndex = 0;
+	mGeneration.fetch_add(1, std::memory_order_relaxed);
 
 	mPipelinePos++;
 	mPipelinePos %= mPipelineNbr;
@@ -140,6 +141,43 @@ int FLightBuffer::UploadLights(FDynLightData &data)
 	const bool withgrid = gridsize > 0 && totalsize + gridsize <= (int)mMaxUploadSize;
 	if (withgrid) totalsize += gridsize;
 
+	// A surface lit by the same lights as the one this thread uploaded last (the neighbouring walls and flats of a
+	// sector, mostly) takes that list: once in the buffer, and the same light index lets the draw batching put the
+	// surfaces together where the index is part of a batch's state (the GLES renderer: its lights are uniforms of the
+	// draw - every lit surface ended its batch, 2026-12-18). The data of a light does not depend on the surface it
+	// lights; a list with a grid (per surface) is compared with its grid. With uniform blocks only from the window the
+	// next list would start in (the light window of the instanced batches, InstanceLightWindow).
+	struct LastList
+	{
+		const FLightBuffer *owner = nullptr;
+		unsigned generation = 0;
+		int index = -1;
+		int sizes[3] = {};
+		int gridsize = 0;
+		TArray<float> data;
+	};
+	static thread_local LastList last;
+	auto sameData = [&]() -> bool
+	{
+		const float *p = last.data.Data();
+		if (size0 && memcmp(p, data.arrays[0].Data(), size0 * ELEMENT_SIZE)) return false;
+		p += 4 * size0;
+		if (size1 && memcmp(p, data.arrays[1].Data(), size1 * ELEMENT_SIZE)) return false;
+		p += 4 * size1;
+		if (size2 && memcmp(p, data.arrays[2].Data(), size2 * ELEMENT_SIZE)) return false;
+		p += 4 * size2;
+		return !withgrid || memcmp(p, grid.Data(), gridsize * ELEMENT_SIZE) == 0;
+	};
+	if (last.owner == this && last.index >= 0 && last.generation == mGeneration.load(std::memory_order_relaxed) &&
+		last.sizes[0] == size0 && last.sizes[1] == size1 && last.sizes[2] == size2 && last.gridsize == (withgrid ? gridsize : 0) && sameData())
+	{
+		if (mBufferType) return last.index;
+		const int align = std::max(1, (int)mBlockAlign);
+		int half = ((int)mBlockSize / 2 / align) * align;
+		if (half < align) half = align;
+		if ((unsigned)last.index / (unsigned)half == mIndex.load(std::memory_order_relaxed) / (unsigned)half) return last.index;
+	}
+
 	unsigned thisindex = mIndex.fetch_add(totalsize);
 	// (the first number is the start of the lights, 0: the half that says there is a grid after them is lost when it is
 	// turned into a whole number, as the light loops of mods' shaders do)
@@ -156,6 +194,20 @@ int FLightBuffer::UploadLights(FDynLightData &data)
 		if (size2) memcpy(&copyptr[4 + 4*(size0 + size1)], data.arrays[2].Data(), size2 * ELEMENT_SIZE);
 		if (withgrid) memcpy(&copyptr[4 * gridstart], grid.Data(), gridsize * ELEMENT_SIZE);
 		if (mUploadSizes) mUploadSizes[thisindex] = (uint16_t)std::min(totalsize, 65535);
+
+		last.owner = this;
+		last.generation = mGeneration.load(std::memory_order_relaxed);
+		last.index = (int)thisindex;
+		last.sizes[0] = size0;
+		last.sizes[1] = size1;
+		last.sizes[2] = size2;
+		last.gridsize = withgrid ? gridsize : 0;
+		last.data.Resize(4 * (size0 + size1 + size2 + last.gridsize));	// (from the sources: the buffer may be write-combined memory)
+		float *keep = last.data.Data();
+		if (size0) memcpy(keep, data.arrays[0].Data(), size0 * ELEMENT_SIZE);
+		if (size1) memcpy(keep + 4 * size0, data.arrays[1].Data(), size1 * ELEMENT_SIZE);
+		if (size2) memcpy(keep + 4 * (size0 + size1), data.arrays[2].Data(), size2 * ELEMENT_SIZE);
+		if (withgrid) memcpy(keep + 4 * (size0 + size1 + size2), grid.Data(), gridsize * ELEMENT_SIZE);
 		return thisindex;
 	}
 	else

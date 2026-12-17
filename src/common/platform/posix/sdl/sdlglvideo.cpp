@@ -679,6 +679,7 @@ SystemGLFrameBuffer::SystemGLFrameBuffer(void *hMonitor, bool fullscreen)
 		}
 		else
 		{
+			GLStateTrack::Reset();	// (a new context: its defaults)
 #ifdef ANDROID
 			SDL_GL_MakeCurrent(Priv::window, GLContext);
 			angle_blobcache_install("uzdoom_dev");

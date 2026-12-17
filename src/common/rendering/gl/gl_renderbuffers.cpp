@@ -412,14 +412,12 @@ PPGLTexture FGLRenderBuffers::Create2DTexture(const char *name, GLuint format, i
 	{
 		glBindTexture(GL_TEXTURE_2D, tex.handle);
 		const GLint filter = tex.nearestOnly ? GL_NEAREST : GL_LINEAR;
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		PPGLTexture::SetState(tex.handle, filter, GL_CLAMP_TO_EDGE);
 		return tex;
 	}
 
 	glGenTextures(1, &tex.handle);
+	PPGLTexture::Forget(tex.handle);
 	glBindTexture(GL_TEXTURE_2D, tex.handle);
 	FGLDebug::LabelObject(GL_TEXTURE, tex.handle, name);
 	tex.pooled = data == nullptr;
@@ -492,10 +490,7 @@ PPGLTexture FGLRenderBuffers::Create2DTexture(const char *name, GLuint format, i
 	{
 		glTexImage2D(GL_TEXTURE_2D, 0, format, width, height, 0, dataformat, datatype, data);
 	}
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	PPGLTexture::SetState(tex.handle, filter, GL_CLAMP_TO_EDGE);
 	return tex;
 }
 
@@ -1019,10 +1014,7 @@ void FGLRenderBuffers::CreateShadowMap()
 	glGetIntegerv(GL_FRAMEBUFFER_BINDING, &frameBufferBinding);
 
 	mShadowMapTexture = Create2DTexture("ShadowMap", GL_R32F, gl_shadowmap_quality, 1024);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	PPGLTexture::SetState(mShadowMapTexture.handle, GL_NEAREST, GL_CLAMP_TO_EDGE);
 
 	mShadowMapFB = CreateFrameBuffer("ShadowMapFB", mShadowMapTexture);
 

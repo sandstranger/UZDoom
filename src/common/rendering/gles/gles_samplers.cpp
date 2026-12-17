@@ -52,6 +52,26 @@ void FSamplerManager::UnbindAll()
 
 }
 
+// Every bind of a texture set its whole sampler state again: 4 to 5 glTexParameter and 2 glActiveTexture a bind, 270 GL
+// calls of a frame's 1440 on the desktop ES stand (2026-12-18)
+uint64_t FSamplerManager::Key(int num) const
+{
+	const int filter = sysCallbacks.DisableTextureFilter && sysCallbacks.DisableTextureFilter() ? 0 : gl_texture_filter;
+	const bool anisoAvailable = gles.anistropicFilterAvailable && (!sysCallbacks.DisableTextureFilter || !sysCallbacks.DisableTextureFilter());
+	float aniso = anisoAvailable ? (float)gl_texture_filter_anisotropic : 0.f;
+	uint32_t anisoBits;
+	memcpy(&anisoBits, &aniso, sizeof(anisoBits));
+	return uint64_t(uint32_t(num + 1) | (uint32_t(filter & 0xff) << 8) | (anisoAvailable ? 1u << 16 : 0u)) | (uint64_t(anisoBits) << 32);
+}
+
+void FSamplerManager::BindCached(int texunit, int num, uint64_t &textureKey)
+{
+	const uint64_t key = Key(num);
+	if (key == textureKey) return;
+	Bind(texunit, num, 255);	// (all of the state)
+	textureKey = key;
+}
+
 uint8_t FSamplerManager::Bind(int texunit, int num, int lastval)
 {
 

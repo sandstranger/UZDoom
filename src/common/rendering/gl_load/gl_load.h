@@ -4247,4 +4247,7 @@ int ogl_IsVersionGEQ(int majorVersion, int minorVersion);
 }
 #endif /*__cplusplus*/
 
+// (C++: the GL state the renderers query, kept as they set it)
+#include "gl_statetrack.h"
+
 #endif /*POINTER_C_GENERATED_HEADER_OPENGL_H*/

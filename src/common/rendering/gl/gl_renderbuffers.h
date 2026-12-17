@@ -23,6 +23,7 @@
 #pragma once
 
 #include "hwrenderer/postprocessing/hw_postprocess.h"
+#include <unordered_map>
 
 namespace OpenGLRenderer
 {
@@ -38,10 +39,50 @@ public:
 		if (nearestOnly) filter = GL_NEAREST;
 		glActiveTexture(GL_TEXTURE0 + index);
 		glBindTexture(GL_TEXTURE_2D, handle);
+		SetState(handle, filter, wrap);
+	}
+
+	// The filter and wrap these textures were last given, by handle (it is the texture object's state: copies of a
+	// PPGLTexture, the pool and the present set it as well). Every bind set all four parameters again, 60 GL calls a
+	// frame on the stand (2026-12-18). SetState and SetFilter work on the texture bound at the active unit, Forget is for
+	// a new texture of the handle (its defaults), SetBoundFilter for the one bound at a unit (GLStateTrack).
+	static void SetState(GLuint handle, int filter, int wrap)
+	{
+		uint32_t &known = States()[handle];
+		const uint32_t f = uint32_t(filter) & 0xffff, w = uint32_t(wrap) & 0xffff;
+		if ((known & 0xffff) != f)
+		{
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+		}
+		if ((known >> 16) != w)
+		{
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrap);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap);
+		}
+		known = f | (w << 16);
+	}
+	static void SetFilter(GLuint handle, int filter)
+	{
+		uint32_t &known = States()[handle];
+		const uint32_t f = uint32_t(filter) & 0xffff;
+		if ((known & 0xffff) == f) return;
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrap);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap);
+		known = (known & 0xffff0000u) | f;
+	}
+	static void SetBoundFilter(int unit, int filter)
+	{
+		if (unit >= 0 && unit < GLStateTrack::Units && GLStateTrack::Get().texture2D[unit] != 0) SetFilter(GLStateTrack::Get().texture2D[unit], filter);
+		else
+		{
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+		}
+	}
+	static void Forget(GLuint handle)
+	{
+		States().erase(handle);
 	}
 
 	int Width = -1;
@@ -54,6 +95,7 @@ public:
 
 private:
 	GLuint handle = 0;
+	static std::unordered_map<GLuint, uint32_t> &States() { static std::unordered_map<GLuint, uint32_t> states; return states; }
 
 	friend class FGLRenderBuffers;
 	friend class PPGLTextureBackend;

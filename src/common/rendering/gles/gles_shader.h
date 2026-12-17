@@ -173,29 +173,38 @@ public:
 	}
 };
 
+// Its last value kept, as the buffered ones (zeros: what linking gives a uniform): the camera position, clip line and
+// detail parameters went out with every draw, unchanged (2026-12-18)
 class FUniform4f
 {
+	float mBuffer[4];
 	int mIndex;
 
 public:
 	void Init(GLuint hShader, const GLchar *name)
 	{
 		mIndex = glGetUniformLocation(hShader, name);
+		memset(mBuffer, 0, sizeof(mBuffer));
 	}
 
 	void Set(const float *newvalue)
 	{
-		glUniform4fv(mIndex, 1, newvalue);
+		if (memcmp(newvalue, mBuffer, sizeof(mBuffer)))
+		{
+			memcpy(mBuffer, newvalue, sizeof(mBuffer));
+			glUniform4fv(mIndex, 1, newvalue);
+		}
 	}
 
 	void Set(float a, float b, float c, float d)
 	{
-		glUniform4f(mIndex, a, b, c, d);
+		const float v[4] = { a, b, c, d };
+		Set(v);
 	}
 
 	void Set(PalEntry newvalue)
 	{
-		glUniform4f(mIndex, newvalue.r / 255.f, newvalue.g / 255.f, newvalue.b / 255.f, newvalue.a / 255.f);
+		Set(newvalue.r / 255.f, newvalue.g / 255.f, newvalue.b / 255.f, newvalue.a / 255.f);
 	}
 
 };
@@ -231,12 +240,15 @@ public:
 	void Init(GLuint hShader, const GLchar* name)
 	{
 		mIndex = glGetUniformLocation(hShader, name);
-		mBuffer = 0;
+		// zeros, what linking gives the uniform: 'mBuffer = 0' made it the identity (VSMatrix(int)), and the first
+		// identity matrix set was then never sent - the reason the comparison once broke the 2D menu
+		memset((void*)&mBuffer, 0, sizeof(mBuffer));
 	}
 
 	void Set(const VSMatrix* newvalue)
 	{
-		//if (memcmp(newvalue, &mBuffer, sizeof(mBuffer))) // Breaks 2D menu for some reason..
+		// the projection, view and normal view matrices went out with every draw, unchanged (2026-12-18)
+		if (memcmp(newvalue, &mBuffer, sizeof(mBuffer)))
 		{
 			mBuffer = *newvalue;
 			glUniformMatrix4fv(mIndex, 1, false, (float*)newvalue);

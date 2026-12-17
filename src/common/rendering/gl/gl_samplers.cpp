@@ -102,9 +102,12 @@ void FSamplerManager::UnbindAll()
 	}
 }
 
+// Every bind of a texture bound its sampler again (69 GL calls a frame on the desktop ES stand): only another one now,
+// by the bindings GLStateTrack keeps (whoever bound them: FGLPostProcessState unbinds and restores them directly).
 uint8_t FSamplerManager::Bind(int texunit, int num, int lastval)
 {
 	unsigned int samp = mSamplers[num];
+	if (texunit >= 0 && texunit < GLStateTrack::Units && GLStateTrack::Get().sampler[texunit] == samp) return 255;
 	glBindSampler(texunit, samp);
 	return 255;
 }

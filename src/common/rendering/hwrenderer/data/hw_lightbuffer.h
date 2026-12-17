@@ -35,6 +35,7 @@ class FLightBuffer
 
 	bool mBufferType;
 	std::atomic<unsigned int> mIndex;
+	std::atomic<unsigned int> mGeneration{ 0 };	// Clear: the lists of the frame before are gone (UploadLights' reuse)
 	unsigned int mMapStart = 0;	// mIndex at Map: what is written up to Unmap is reported to the backend
 	unsigned int mBlockAlign;
 	unsigned int mBlockSize;

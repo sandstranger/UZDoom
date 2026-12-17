@@ -150,6 +150,7 @@ namespace OpenGLESRenderer
 		GLuint handle = 0;
 		if (TakeFromPool(false, format, width, height, 0, false, handle)) return handle;
 		glGenTextures(1, &handle);
+		PPGLTexture::Forget(handle);
 		glBindTexture(GL_TEXTURE_2D, handle);
 		if (format == GL_RGBA)
 		{
@@ -760,15 +761,13 @@ static bool UseMSRTT()
 		else
 		{
 			glGenTextures(1, &tex.handle);
+			PPGLTexture::Forget(tex.handle);
 			glBindTexture(GL_TEXTURE_2D, tex.handle);
 			glTexImage2D(GL_TEXTURE_2D, 0, format, width, height, 0, dataformat, datatype, data);
 			rtStatsGLES.created++;
 			TrackBytes((int64_t)TargetBytes(format, width, height, 0, false));
 		}
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		PPGLTexture::SetState(tex.handle, filter, GL_CLAMP_TO_EDGE);
 		return tex;
 	}
 
@@ -837,15 +836,13 @@ static bool UseMSRTT()
 			tex.handle = GLESRenderTargetPool::AcquireTexture(GL_RGBA, width, height);
 			tex.pooled = true;
 			glBindTexture(GL_TEXTURE_2D, tex.handle);
-			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+			PPGLTexture::SetState(tex.handle, GL_LINEAR, GL_CLAMP_TO_EDGE);
 			return tex;
 		}
 		rtStatsGLES.created++;
 		TrackBytes((int64_t)TargetBytes(GL_RGBA, width, height, 0, false));
 		glGenTextures(1, &tex.handle);
+		PPGLTexture::Forget(tex.handle);
 		glBindTexture(GL_TEXTURE_2D, tex.handle);
 
 		GLenum dataformat = 0, datatype = 0;
@@ -875,10 +872,7 @@ static bool UseMSRTT()
 		datatype = GL_UNSIGNED_BYTE;
 
 		glTexImage2D(GL_TEXTURE_2D, 0, format, width, height, 0, dataformat, datatype, data);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		PPGLTexture::SetState(tex.handle, GL_LINEAR, GL_CLAMP_TO_EDGE);
 		return tex;
 	}
 

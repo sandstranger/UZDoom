@@ -22,6 +22,7 @@
 #include "stats.h"
 #include "m_bbox.h"
 #include "r_defs.h"
+#include "r_sections.h"
 #include "r_sky.h"
 #include "g_levellocals.h"
 #include "p_lnspec.h"
@@ -70,7 +71,7 @@ void HWFrustum::Setup(const VSMatrix &projection, const VSMatrix &view)
 		clip[r][2] = m[1 * 4 + r];
 		clip[r][3] = m[3 * 4 + r];
 	}
-	// -w <= x <= w, -w <= y <= w and w >= NEAR_W, whatever the depth range and handedness (mirrors) are
+	// -w <= x <= w, -w <= y <= w and w >= FRUSTUM_NEAR_W, whatever the depth range and handedness (mirrors) are
 	for (int i = 0; i < 4; i++)
 	{
 		planes[0][i] = clip[3][i] + clip[0][i];
@@ -79,7 +80,7 @@ void HWFrustum::Setup(const VSMatrix &projection, const VSMatrix &view)
 		planes[3][i] = clip[3][i] - clip[1][i];
 		planes[4][i] = clip[3][i];
 	}
-	planes[4][3] -= NEAR_W;
+	planes[4][3] -= FRUSTUM_NEAR_W;
 	for (auto &pl : planes)
 	{
 		float len = sqrtf(pl[0] * pl[0] + pl[1] * pl[1] + pl[2] * pl[2]);
@@ -151,6 +152,28 @@ void HWOcclusion::Begin(const HWFrustum &frustum, const HWViewpointUniforms &uni
 	lineDY = uniforms.mClipLine.W;
 	clipHeight = uniforms.mClipHeight;
 	clipHeightDir = uniforms.mClipHeightDirection;
+	// the eye: clip rows x, y and w are 0 there (Cramer's rule)
+	{
+		const float a[3][3] = { { clip[0][0], clip[0][1], clip[0][2] }, { clip[1][0], clip[1][1], clip[1][2] }, { clip[3][0], clip[3][1], clip[3][2] } };
+		const float b[3] = { -clip[0][3], -clip[1][3], -clip[3][3] };
+		auto det3 = [](const float m[3][3]) -> double
+		{
+			return (double)m[0][0] * ((double)m[1][1] * m[2][2] - (double)m[1][2] * m[2][1]) - (double)m[0][1] * ((double)m[1][0] * m[2][2] - (double)m[1][2] * m[2][0])
+				+ (double)m[0][2] * ((double)m[1][0] * m[2][1] - (double)m[1][1] * m[2][0]);
+		};
+		const double d = det3(a);
+		eyeKnown = fabs(d) > 1e-12;
+		if (eyeKnown)
+		{
+			for (int c = 0; c < 3; c++)
+			{
+				float m[3][3];
+				memcpy(m, a, sizeof(m));
+				for (int r = 0; r < 3; r++) m[r][c] = b[r];
+				eye[c] = (float)(det3(m) / d);
+			}
+		}
+	}
 	for (auto &d : depth) d.store(0.f, relaxed);
 	any.store(false, relaxed);
 }
@@ -382,7 +405,8 @@ bool HW_LineVisible(const HWFrustum &frustum, seg_t *seg, sector_t *front, secto
 			}
 		}
 	}
-	if (hwOcclusion.PointsOccluded(pts, 4))
+	const float quad[4][3] = { { x1, y1, lo }, { x1, y1, hi }, { x2, y2, hi }, { x2, y2, lo } };
+	if (hwOcclusion.PolygonOccluded(quad, 4))
 	{
 		hwCullStats.wallsOccluded.fetch_add(1, relaxed);
 		return false;
@@ -409,7 +433,7 @@ void HWOcclusion::AddQuad(float x1, float y1, float x2, float y2, float b1, floa
 		poly[0][i][2] = clip[3][0] * p[0] + clip[3][1] * p[1] + clip[3][2] * p[2] + clip[3][3];
 	}
 
-	// what is in front of the near plane, inside a guard band around the screen (a part of an occluder is one)
+	// what is beyond the projection's near plane, inside a guard band around the screen (a part of an occluder is one)
 	static constexpr float GUARD = 2.f;
 	int n = 4, cur = 0;
 	for (int plane = 0; plane < 5 && n >= 3; plane++)
@@ -418,7 +442,7 @@ void HWOcclusion::AddQuad(float x1, float y1, float x2, float y2, float b1, floa
 		{
 			switch (plane)
 			{
-			case 0: return v[2] - HWFrustum::NEAR_W;
+			case 0: return v[2] - HWFrustum::OCCLUDER_NEAR_W;
 			case 1: return GUARD * v[2] - v[0];
 			case 2: return GUARD * v[2] + v[0];
 			case 3: return GUARD * v[2] - v[1];
@@ -546,6 +570,36 @@ void HWOcclusion::Rasterize(const float *sx, const float *sy, const float *iw, i
 bool HWOcclusion::BoxOccluded(const float mins[3], const float maxs[3]) const
 {
 	if (!active || !any.load(relaxed)) return false;
+	if (eyeKnown)
+	{
+		// The faces turned to the eye hold the box's whole outline, in front of the rest of it - unless the box reaches
+		// nearer than any occluder: a face the near plane cuts loses the part next to the eye the box is seen through
+		// (an eye on a face's plane: the face is cut away, the box was culled while in view - MAP10 on the stand)
+		for (int i = 0; i < 8; i++)
+		{
+			const float x = (i & 1) ? maxs[0] : mins[0], y = (i & 2) ? maxs[1] : mins[1], z = (i & 4) ? maxs[2] : mins[2];
+			if (clip[3][0] * x + clip[3][1] * y + clip[3][2] * z + clip[3][3] < HWFrustum::OCCLUDER_NEAR_W) return false;
+		}
+		bool front = false;
+		for (int axis = 0; axis < 3; axis++)
+		{
+			float at;
+			if (eye[axis] < mins[axis]) at = mins[axis];
+			else if (eye[axis] > maxs[axis]) at = maxs[axis];
+			else continue;
+			front = true;
+			const int u = (axis + 1) % 3, v = (axis + 2) % 3;
+			float face[4][3];
+			for (int i = 0; i < 4; i++)
+			{
+				face[i][axis] = at;
+				face[i][u] = (i == 1 || i == 2) ? maxs[u] : mins[u];
+				face[i][v] = (i >= 2) ? maxs[v] : mins[v];
+			}
+			if (!PolygonOccluded(face, 4)) return false;
+		}
+		return front;	// (the eye inside the box: it is seen)
+	}
 	float pts[8][3];
 	for (int i = 0; i < 8; i++)
 	{
@@ -554,6 +608,164 @@ bool HWOcclusion::BoxOccluded(const float mins[3], const float maxs[3]) const
 		pts[i][2] = (i & 4) ? maxs[2] : mins[2];
 	}
 	return PointsOccluded(pts, 8);
+}
+
+// A convex planar polygon: cut to the near plane and the screen (what is out of those is not drawn), then every pixel
+// it touches, even in part, is tested with the polygon's nearest depth in that pixel: 1 / w is affine on the screen, so
+// that is its plane's largest value at one of the pixel's corners, never more than its nearest corner's. A polygon seen
+// edge on, its plane unknown, is tested with its nearest corner's depth in its whole screen rectangle.
+bool HWOcclusion::PolygonOccluded(const float (*pts)[3], int count) const
+{
+	if (!active || !any.load(relaxed)) return false;
+	if (count < 3 || count > 8) return PointsOccluded(pts, count);
+
+	float poly[2][16][3];	// clip x, y, w
+	for (int i = 0; i < count; i++)
+	{
+		const float *p = pts[i];
+		poly[0][i][0] = clip[0][0] * p[0] + clip[0][1] * p[1] + clip[0][2] * p[2] + clip[0][3];
+		poly[0][i][1] = clip[1][0] * p[0] + clip[1][1] * p[1] + clip[1][2] * p[2] + clip[1][3];
+		poly[0][i][2] = clip[3][0] * p[0] + clip[3][1] * p[1] + clip[3][2] * p[2] + clip[3][3];
+	}
+	int n = count, cur = 0;
+	for (int plane = 0; plane < 5 && n >= 3; plane++)
+	{
+		auto dist = [plane](const float *v) -> float
+		{
+			switch (plane)
+			{
+			case 0: return v[2] - HWFrustum::NEAR_W;
+			case 1: return v[2] - v[0];
+			case 2: return v[2] + v[0];
+			case 3: return v[2] - v[1];
+			default: return v[2] + v[1];
+			}
+		};
+		auto &in = poly[cur];
+		auto &out = poly[cur ^ 1];
+		int m = 0;
+		for (int i = 0; i < n && m < 15; i++)
+		{
+			const float *a = in[i];
+			const float *b = in[(i + 1) % n];
+			float da = dist(a), db = dist(b);
+			if (da >= 0.f)
+			{
+				out[m][0] = a[0];
+				out[m][1] = a[1];
+				out[m][2] = a[2];
+				m++;
+			}
+			if ((da >= 0.f) != (db >= 0.f))
+			{
+				float t = da / (da - db);
+				out[m][0] = a[0] + (b[0] - a[0]) * t;
+				out[m][1] = a[1] + (b[1] - a[1]) * t;
+				out[m][2] = a[2] + (b[2] - a[2]) * t;
+				m++;
+			}
+		}
+		n = m;
+		cur ^= 1;
+	}
+	if (n < 3) return true;	// nothing of it is drawn
+	// a point of it on the screen nearer than every occluder (their parts are from OCCLUDER_NEAR_W on): seen - and the
+	// depth plane of a polygon reaching next to the eye is no number to trust (a sprite at the camera was culled)
+	for (int i = 0; i < n; i++)
+	{
+		if (poly[cur][i][2] < HWFrustum::OCCLUDER_NEAR_W) return false;
+	}
+
+	float sx[16], sy[16], iw[16];
+	float minx = FLT_MAX, maxx = -FLT_MAX, miny = FLT_MAX, maxy = -FLT_MAX, maxiw = 0.f;
+	for (int i = 0; i < n; i++)
+	{
+		const float inv = 1.f / poly[cur][i][2];
+		sx[i] = (poly[cur][i][0] * inv * 0.5f + 0.5f) * WIDTH;
+		sy[i] = (poly[cur][i][1] * inv * 0.5f + 0.5f) * HEIGHT;
+		iw[i] = inv;
+		minx = std::min(minx, sx[i]);
+		maxx = std::max(maxx, sx[i]);
+		miny = std::min(miny, sy[i]);
+		maxy = std::max(maxy, sy[i]);
+		maxiw = std::max(maxiw, inv);
+	}
+	const int x0 = std::max(0, (int)floorf(minx)), x1 = std::min(WIDTH - 1, (int)floorf(maxx));
+	const int y0 = std::max(0, (int)floorf(miny)), y1 = std::min(HEIGHT - 1, (int)floorf(maxy));
+	if (x0 > x1 || y0 > y1) return true;
+	const float capTest = maxiw * 1.001f;
+
+	float area = 0.f;
+	for (int i = 0; i < n; i++)
+	{
+		const int j = (i + 1) % n;
+		area += sx[i] * sy[j] - sx[j] * sy[i];
+	}
+	int best = 1;
+	float bestArea = 0.f;
+	for (int i = 1; i + 1 < n; i++)
+	{
+		const float a = fabsf((sx[i] - sx[0]) * (sy[i + 1] - sy[0]) - (sx[i + 1] - sx[0]) * (sy[i] - sy[0]));
+		if (a > bestArea)
+		{
+			bestArea = a;
+			best = i;
+		}
+	}
+	if (fabsf(area) < 1.f || bestArea < 1.f)
+	{
+		// edge on: the rectangle at the nearest depth
+		for (int py = y0; py <= y1; py++)
+		{
+			auto *row = &depth[py * WIDTH];
+			for (int px = x0; px <= x1; px++)
+			{
+				if (!(capTest < row[px].load(relaxed))) return false;
+			}
+		}
+		return true;
+	}
+	const float orient = area > 0.f ? 1.f : -1.f;
+	const float ax = sx[best] - sx[0], ay = sy[best] - sy[0], aw = iw[best] - iw[0];
+	const float bx = sx[best + 1] - sx[0], by = sy[best + 1] - sy[0], bw = iw[best + 1] - iw[0];
+	const float det = ax * by - bx * ay;
+	const float dA = (aw * by - bw * ay) / det;
+	const float dB = (bw * ax - aw * bx) / det;
+	const float dC = iw[0] - dA * sx[0] - dB * sy[0] + std::max(dA, 0.f) + std::max(dB, 0.f);	// at the pixel corner where it is largest
+
+	// edge functions, inside >= 0, each at the pixel corner where it is largest and a little outside against rounding:
+	// every pixel the polygon touches
+	float eA[16], eB[16], eC[16];
+	for (int i = 0; i < n; i++)
+	{
+		const int j = (i + 1) % n;
+		const float A = -(sy[j] - sy[i]) * orient;
+		const float B = (sx[j] - sx[i]) * orient;
+		const float C = -(A * sx[i] + B * sy[i]);
+		eA[i] = A;
+		eB[i] = B;
+		eC[i] = C + std::max(A, 0.f) + std::max(B, 0.f) + 1e-3f * (fabsf(A) + fabsf(B));
+	}
+	for (int py = y0; py <= y1; py++)
+	{
+		float lo = (float)x0, hi = (float)x1;
+		for (int k = 0; k < n && lo <= hi; k++)
+		{
+			const float r = eB[k] * py + eC[k];
+			if (eA[k] > 0.f) lo = std::max(lo, ceilf(-r / eA[k]));
+			else if (eA[k] < 0.f) hi = std::min(hi, floorf(r / -eA[k]));
+			else if (r < 0.f) hi = lo - 1.f;
+		}
+		if (lo > hi) continue;
+		auto *row = &depth[py * WIDTH];
+		const float rowd = dB * py + dC;
+		for (int px = (int)lo, end = (int)hi; px <= end; px++)
+		{
+			const float test = std::min((dA * px + rowd) * 1.001f, capTest);
+			if (!(test < row[px].load(relaxed))) return false;
+		}
+	}
+	return true;
 }
 
 // The convex hull of the points: behind the buffer in every pixel the hull's screen rectangle touches
@@ -566,7 +778,7 @@ bool HWOcclusion::PointsOccluded(const float (*pts)[3], int count) const
 	{
 		float x = pts[i][0], y = pts[i][1], z = pts[i][2];
 		float w = clip[3][0] * x + clip[3][1] * y + clip[3][2] * z + clip[3][3];
-		if (w < HWFrustum::NEAR_W) return false;	// reaches the viewer
+		if (w < HWFrustum::OCCLUDER_NEAR_W) return false;	// reaches nearer than any occluder
 		float inv = 1.f / w;
 		float sx = ((clip[0][0] * x + clip[0][1] * y + clip[0][2] * z + clip[0][3]) * inv * 0.5f + 0.5f) * WIDTH;
 		float sy = ((clip[1][0] * x + clip[1][1] * y + clip[1][2] * z + clip[1][3]) * inv * 0.5f + 0.5f) * HEIGHT;
@@ -899,6 +1111,12 @@ void HW_BeginCulling(HWFrustum &frustum, FLevelLocals *level, const HWViewpointU
 		hwCullStats.walls.store(0, relaxed);
 		hwCullStats.wallsFrustum.store(0, relaxed);
 		hwCullStats.wallsOccluded.store(0, relaxed);
+		hwCullStats.wallParts.store(0, relaxed);
+		hwCullStats.wallPartsFrustum.store(0, relaxed);
+		hwCullStats.wallPartsOccluded.store(0, relaxed);
+		hwCullStats.planes.store(0, relaxed);
+		hwCullStats.planesFrustum.store(0, relaxed);
+		hwCullStats.planesOccluded.store(0, relaxed);
 	}
 
 	frustum.valid = frustum.cullFrustum = frustum.cullLights = false;
@@ -962,9 +1180,105 @@ bool HW_SubsectorVisible(const HWFrustum &frustum, subsector_t *sub, float margi
 	return !BoxCulled(frustum, mins, maxs, mask, hwCullStats.subsectorsFrustum, hwCullStats.subsectorsOccluded);
 }
 
-bool HW_SpriteVisible(const HWFrustum &frustum, float x1, float y1, float z1, float x2, float y2, float z2, float px, float py, float pz, float offx, float offy)
+static bool QuadHidden(const HWFrustum &frustum, const float (*q)[3], std::atomic<unsigned> &frustumStat, std::atomic<unsigned> &occludedStat)
+{
+	if (frustum.cullFrustum)
+	{
+		for (auto &pl : frustum.planes)
+		{
+			bool allOut = true;
+			for (int i = 0; i < 4; i++) allOut &= pl[0] * q[i][0] + pl[1] * q[i][1] + pl[2] * q[i][2] + pl[3] < 0.f;
+			if (allOut)
+			{
+				frustumStat.fetch_add(1, relaxed);
+				return true;
+			}
+		}
+	}
+	if (hwOcclusion.PolygonOccluded(q, 4))
+	{
+		occludedStat.fetch_add(1, relaxed);
+		return true;
+	}
+	return false;
+}
+
+bool HW_WallPartHidden(const HWFrustum &frustum, float x1, float y1, float x2, float y2, const float ztop[2], const float zbottom[2])
+{
+	if (!frustum.valid || (!frustum.cullFrustum && !hwOcclusion.Active())) return false;
+	if (!(ztop[0] >= zbottom[0] && ztop[1] >= zbottom[1])) return false;	// (crossed: not a convex quad)
+	const float q[4][3] = { { x1, y1, zbottom[0] }, { x1, y1, ztop[0] }, { x2, y2, ztop[1] }, { x2, y2, zbottom[1] } };
+	hwCullStats.wallParts.fetch_add(1, relaxed);
+	return QuadHidden(frustum, q, hwCullStats.wallPartsFrustum, hwCullStats.wallPartsOccluded);
+}
+
+bool HW_PlaneHidden(const HWFrustum &frustum, const BoundingRect &bounds, const secplane_t &plane)
+{
+	if (!frustum.valid || (!frustum.cullFrustum && !hwOcclusion.Active())) return false;
+	const double xl = std::min(bounds.left, bounds.right), xh = std::max(bounds.left, bounds.right);
+	const double yl = std::min(bounds.top, bounds.bottom), yh = std::max(bounds.top, bounds.bottom);
+	if (!(xl <= xh && yl <= yh) || xh - xl > 65536. || yh - yl > 65536.) return false;	// (empty)
+	// the plane over the bounds: a convex quad on it holding the section's flat
+	const float q[4][3] = {
+		{ (float)xl, (float)yl, (float)plane.ZatPoint(xl, yl) },
+		{ (float)xh, (float)yl, (float)plane.ZatPoint(xh, yl) },
+		{ (float)xh, (float)yh, (float)plane.ZatPoint(xh, yh) },
+		{ (float)xl, (float)yh, (float)plane.ZatPoint(xl, yh) } };
+	hwCullStats.planes.fetch_add(1, relaxed);
+	return QuadHidden(frustum, q, hwCullStats.planesFrustum, hwCullStats.planesOccluded);
+}
+
+bool HW_SpriteVisible(const HWFrustum &frustum, float x1, float y1, float z1, float x2, float y2, float z2, float px, float py, float pz, float offx, float offy, bool plainQuad)
 {
 	if (!frustum.valid || (!frustum.cullFrustum && !hwOcclusion.Active())) return true;
+	float eye[3];
+	if (plainQuad && hwOcclusion.Eye(eye))
+	{
+		// The quad itself (2026-12-18: the sphere bound below is several times the sprite, it kept most of those behind
+		// walls), moved 16 units to the eye: sprites are drawn with a depth bias to it (-1, -128)
+		float q[4][3] = { { x1, y1, z1 }, { x2, y2, z1 }, { x2, y2, z2 }, { x1, y1, z2 } };
+		hwCullStats.sprites.fetch_add(1, relaxed);
+		if (frustum.cullFrustum)
+		{
+			for (auto &pl : frustum.planes)
+			{
+				bool allOut = true;
+				for (auto &p : q) allOut &= pl[0] * p[0] + pl[1] * p[1] + pl[2] * p[2] + pl[3] < 0.f;
+				if (allOut)
+				{
+					hwCullStats.spritesFrustum.fetch_add(1, relaxed);
+					return false;
+				}
+			}
+		}
+		// the eye within those 16 units of the quad's plane: moved, the quad leaves what it covers next to the eye (a
+		// thing at the camera: its quad through the eye, drawn over the whole screen with depth clamping)
+		{
+			const float ax = q[1][0] - q[0][0], ay = q[1][1] - q[0][1], az = q[1][2] - q[0][2];
+			const float bx = q[3][0] - q[0][0], by = q[3][1] - q[0][1], bz = q[3][2] - q[0][2];
+			const float nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+			const float nlen = sqrtf(nx * nx + ny * ny + nz * nz);
+			if (!(nlen > 0.f)) return true;
+			const float dist = fabsf(nx * (eye[0] - q[0][0]) + ny * (eye[1] - q[0][1]) + nz * (eye[2] - q[0][2])) / nlen;
+			if (dist <= 16.f) return true;
+		}
+		for (auto &p : q)
+		{
+			const float dx = eye[0] - p[0], dy = eye[1] - p[1], dz = eye[2] - p[2];
+			const float len = sqrtf(dx * dx + dy * dy + dz * dz);
+			if (len <= 16.f) return true;	// (at the eye)
+			const float k = 16.f / len;
+			p[0] += dx * k;
+			p[1] += dy * k;
+			p[2] += dz * k;
+		}
+		if (hwOcclusion.PolygonOccluded(q, 4))
+		{
+			hwCullStats.spritesOccluded.fetch_add(1, relaxed);
+			return false;
+		}
+		return true;
+	}
 	// CalculateVertices turns the quad (billboarding, roll, pitch, flat and wall sprites) about the thing's position
 	// p and about a centre of the sprite and moves it by the sprite offsets: a corner stays within a diagonal,
 	// 3 |p - c| and twice the offsets of its centre c
@@ -996,12 +1310,16 @@ ADD_STAT(culling)
 		"Subsectors %u: %u out of the frustum, %u occluded\n"
 		"Sprites %u: %u out of the frustum, %u occluded\n"
 		"Lines %u: %u out of the frustum, %u occluded\n"
+		"Wall parts %u: %u out of the frustum, %u occluded\n"
+		"Planes %u: %u out of the frustum, %u occluded\n"
 		"Light list entries culled %u, occluders %u",
 		*r_cull_frustum ? 1 : 0, *r_cull_occlusion ? 1 : 0, *r_cull_lights ? 1 : 0,
 		hwCullStats.nodes.load(relaxed), hwCullStats.nodesFrustum.load(relaxed), hwCullStats.nodesOccluded.load(relaxed),
 		hwCullStats.subsectors.load(relaxed), hwCullStats.subsectorsFrustum.load(relaxed), hwCullStats.subsectorsOccluded.load(relaxed),
 		hwCullStats.sprites.load(relaxed), hwCullStats.spritesFrustum.load(relaxed), hwCullStats.spritesOccluded.load(relaxed),
 		hwCullStats.walls.load(relaxed), hwCullStats.wallsFrustum.load(relaxed), hwCullStats.wallsOccluded.load(relaxed),
+		hwCullStats.wallParts.load(relaxed), hwCullStats.wallPartsFrustum.load(relaxed), hwCullStats.wallPartsOccluded.load(relaxed),
+		hwCullStats.planes.load(relaxed), hwCullStats.planesFrustum.load(relaxed), hwCullStats.planesOccluded.load(relaxed),
 		hwCullStats.lightsCulled.load(relaxed), hwCullStats.occluders.load(relaxed));
 	return out;
 }

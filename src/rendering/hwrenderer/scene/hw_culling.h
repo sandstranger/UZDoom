@@ -18,6 +18,9 @@
 **     BSP nodes, subsectors, lines and sprites wholly behind it are left out: the walls behind steps, above lintels
 **     and below window sills, things below a ledge - all of which the angular clipper lets through. Lines are tested
 **     one by one (their whole quad), as a subsector's box from floor to ceiling is rarely hidden whole in Doom maps.
+**     A line's quad and the faces of a box turned to the viewer are tested as polygons: every pixel they touch with
+**     their own nearest depth in it, the part in front of the near plane cut off (2026-12-18: the test of a whole
+**     screen rectangle at the nearest point's depth kept every box reaching the viewer and most oblique walls).
 **   - lights: a light whose sphere is out of the frustum lights nothing that can be seen, so the walls, flats and
 **     models leave it out of their light lists (less work in every lit pixel's light loop).
 ** Everything is conservative: what may be visible is drawn. GPU occlusion queries are not used: a tiler gives their
@@ -30,6 +33,8 @@
 
 struct node_t;
 struct subsector_t;
+struct secplane_t;
+struct BoundingRect;
 struct sector_t;
 struct seg_t;
 struct FDynamicLight;
@@ -41,7 +46,14 @@ class VSMatrix;
 // they are drawn, after the scenes of its portals were set up.
 struct HWFrustum
 {
-	static constexpr float NEAR_W = 1.f;	// the near plane at view distance 1 (the projection's is farther)
+	// The frustum's near plane is the eye's: the GLES renderer clamps depth (EXT_depth_clamp), with no near plane
+	// clipping everything in front of the eye is drawn, up to a quad through the eye covering the screen (a thing at
+	// the camera). Tested polygons are cut just in front of it (NEAR_W), and what goes into the depth buffer as an
+	// occluder only from the projection's near plane (FrameBuffer::GetZNear): nearer is drawn only with depth clamping,
+	// and whatever reaches nearer than that is seen. (2026-12-18: one near plane at 1 for all of them)
+	static constexpr float FRUSTUM_NEAR_W = 0.f;
+	static constexpr float NEAR_W = 0.001f;
+	static constexpr float OCCLUDER_NEAR_W = 5.f;
 
 	bool valid = false;		// the planes are set up (not for orthographic and out of bounds views)
 	bool cullFrustum = false;	// BSP nodes, subsectors and sprites (r_cull_frustum)
@@ -77,11 +89,17 @@ public:
 	void AddWall(seg_t *seg, sector_t *front, sector_t *back);
 	bool BoxOccluded(const float mins[3], const float maxs[3]) const;
 	bool PointsOccluded(const float (*pts)[3], int count) const;
+	// a convex planar polygon (at most 8 corners): each pixel it touches tested with its own nearest depth there
+	bool PolygonOccluded(const float (*pts)[3], int count) const;
+	// the scene's centre of projection, false: not known
+	bool Eye(float out[3]) const { if (eyeKnown) { out[0] = eye[0]; out[1] = eye[1]; out[2] = eye[2]; } return eyeKnown; }
 
 private:
 	bool active = false;
 	std::atomic<bool> any{ false };
 	float clip[4][4];
+	float eye[3];			// the scene's centre of projection (where clip x, y and w are 0), for a box's front faces
+	bool eyeKnown = false;
 	bool clipLine = false;
 	float lineX = 0, lineY = 0, lineDX = 0, lineDY = 0;	// a line portal's clip line: only what is behind it is drawn
 	float clipHeight = 0, clipHeightDir = 0;	// a reflective flat's clip plane
@@ -138,6 +156,8 @@ struct HWCullStats
 	std::atomic<unsigned> lightsCulled{};
 	std::atomic<unsigned> occluders{};
 	std::atomic<unsigned> walls{}, wallsFrustum{}, wallsOccluded{};
+	std::atomic<unsigned> wallParts{}, wallPartsFrustum{}, wallPartsOccluded{};
+	std::atomic<unsigned> planes{}, planesFrustum{}, planesOccluded{};
 };
 
 extern HWOcclusion hwOcclusion;
@@ -154,8 +174,16 @@ bool HW_NodeChildVisible(const HWFrustum &frustum, void *child, const float *bbo
 bool HW_SubsectorVisible(const HWFrustum &frustum, subsector_t *sub, float margin, int mask = HWFrustum::ALL_PLANES);
 // a line about to be drawn whole from seg's side (AddLine): out of the frustum or wholly behind the depth buffer?
 bool HW_LineVisible(const HWFrustum &frustum, seg_t *seg, sector_t *front, sector_t *back);
+// A wall part about to be drawn (HWWall::PutWall), its quad from (x1, y1) to (x2, y2) and from zbottom to ztop at each
+// end, and a section's floor or ceiling plane over the section's bounds (HWFlat::ProcessSector): out of the frustum
+// or wholly behind the depth buffer? A line is tested whole first, its quad reaching the highest plane of both
+// sectors - a sky one without limit -, which kept the parts the view cannot see; a subsector's box from its lowest
+// floor to its highest ceiling (or the sky) kept its flats (2026-12-18)
+bool HW_WallPartHidden(const HWFrustum &frustum, float x1, float y1, float x2, float y2, const float ztop[2], const float zbottom[2]);
+bool HW_PlaneHidden(const HWFrustum &frustum, const BoundingRect &bounds, const secplane_t &plane);
 // a sprite's quad corners (x1, y1, z1) and (x2, y2, z2), turned about the thing's position (px, py, pz) and its
-// centre, moved by its sprite offsets (offx, offy)
-bool HW_SpriteVisible(const HWFrustum &frustum, float x1, float y1, float z1, float x2, float y2, float z2, float px, float py, float pz, float offx, float offy);
+// centre, moved by its sprite offsets (offx, offy); plainQuad: drawn as those corners (HWSprite::CalculateVertices'
+// plain Y billboard: no roll, offsets, XY or camera facing billboard, flat, wall or isometric sprite)
+bool HW_SpriteVisible(const HWFrustum &frustum, float x1, float y1, float z1, float x2, float y2, float z2, float px, float py, float pz, float offx, float offy, bool plainQuad = false);
 
 constexpr float HW_CULL_SPRITE_MARGIN = 64.f;	// how far a sprite may reach out of the sectors its radius touches

@@ -957,7 +957,7 @@ bool FGLRenderState::DrawMultiCommands(FDrawBatch &batch, bool instanced)
 	unsigned int streamId = 0;
 	const size_t offset = UploadStream(mIndirectStream, GL_DRAW_INDIRECT_BUFFER, maxStream, regionSize, mCommandBytes.Data(), mCommandBytes.Size(), streamId);
 	if (offset == SIZE_MAX) return false;
-	glBindBuffer(GL_DRAW_INDIRECT_BUFFER, streamId);
+	// (UploadStream left the stream bound to GL_DRAW_INDIRECT_BUFFER, both ways it writes)
 
 	typedef void (HW_MDI_APIENTRY *MultiDrawArraysIndirectProc)(GLenum mode, const void *indirect, GLsizei drawcount, GLsizei stride);
 	typedef void (HW_MDI_APIENTRY *MultiDrawElementsIndirectProc)(GLenum mode, GLenum type, const void *indirect, GLsizei drawcount, GLsizei stride);
@@ -979,8 +979,9 @@ bool FGLRenderState::DrawMultiCommands(FDrawBatch &batch, bool instanced)
 			multiDrawElements(dt2gl[drawType], GL_UNSIGNED_INT, (const void *)(uintptr_t)(offset + e * sizeof(HWDrawElementsIndirectCommand)), count, sizeof(HWDrawElementsIndirectCommand));
 			e += count;
 			// ANGLE (Vulkan) keeps the index buffer offset of the draw before a multi draw as its last one and may skip
-			// binding the buffer again for the next direct draw of it: bound anew, it binds it
-			if (mIndexBuffer)
+			// binding the buffer again for the next direct draw of it: bound anew, it binds it. Native drivers need none
+			// (two GL calls a multi draw)
+			if (mIndexBuffer && gl.angle)
 			{
 				glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
 				static_cast<GLIndexBuffer*>(mIndexBuffer)->Bind();

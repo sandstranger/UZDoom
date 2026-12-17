@@ -64,6 +64,9 @@ private:
 
 	bool forcenofilter;
 	bool noCompress = false;	// (FTexture::GetNoCompress: no forced ASTC)
+public:
+	uint64_t samplerKey = 0;	// the sampler state the texture object has (FSamplerManager::Key), 0: its defaults
+private:
 
 	unsigned int glTexID = 0;
 	uint8_t* texBuffer;

@@ -41,6 +41,10 @@ public:
 	~FSamplerManager();
 
 	uint8_t Bind(int texunit, int num, int lastval);
+	// The state Bind(num) gives a texture, with the filter settings it reads: the texture keeps it (sampler state is the
+	// texture object's here). BindCached applies it to the texture bound at texunit unless that texture has it already
+	uint64_t Key(int num) const;
+	void BindCached(int texunit, int num, uint64_t &textureKey);
 	void SetTextureFilterMode();
 
 };

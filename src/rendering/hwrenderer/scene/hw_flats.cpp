@@ -586,7 +586,11 @@ void HWFlat::ProcessSector(HWDrawInfo *di, sector_t * frontsector, int which)
 			alpha = 1.0f - frontsector->GetReflect(sector_t::floor);
 		}
 
-		if (alpha != 0.f && frontsector->GetTexture(sector_t::floor) != skyflatnum)
+		// (out of the frustum or behind the depth buffer, hw_culling.h: not a portal's or a reflective plane, nor a
+		// render hack's plane or a section of one)
+		const bool hidden = !stack && !hacktype && frontsector->GetReflect(sector_t::floor) == 0 && section && !section->hacked &&
+			HW_PlaneHidden(di->mFrustum, section->bounds, frontsector->floorplane);
+		if (alpha != 0.f && frontsector->GetTexture(sector_t::floor) != skyflatnum && !hidden)
 		{
 			iboindex = frontsector->iboindex[sector_t::floor];
 
@@ -643,7 +647,9 @@ void HWFlat::ProcessSector(HWDrawInfo *di, sector_t * frontsector, int which)
 			alpha = 1.0f - frontsector->GetReflect(sector_t::ceiling);
 		}
 
-		if (alpha != 0.f && frontsector->GetTexture(sector_t::ceiling) != skyflatnum)
+		const bool hidden = !stack && !hacktype && frontsector->GetReflect(sector_t::ceiling) == 0 && section && !section->hacked &&
+			HW_PlaneHidden(di->mFrustum, section->bounds, frontsector->ceilingplane);
+		if (alpha != 0.f && frontsector->GetTexture(sector_t::ceiling) != skyflatnum && !hidden)
 		{
 			iboindex = frontsector->iboindex[sector_t::ceiling];
 			ceiling = true;

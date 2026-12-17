@@ -505,6 +505,17 @@ void HWWall::PutWall(HWWallDispatcher *di, bool translucent)
 	}
 
 	auto ddi = di->di;
+
+	// Out of the frustum or wholly behind the depth buffer (hw_culling.h), the part itself: its line passed as a whole.
+	// Not a mirror's surface, nor a wall with decals (drawn with it).
+	if (ddi && type != RENDERWALL_MIRRORSURFACE && seg && !(seg->sidedef && seg->sidedef->AttachedDecals) &&
+		HW_WallPartHidden(ddi->mFrustum, glseg.x1, glseg.y1, glseg.x2, glseg.y2, ztop, zbottom))
+	{
+		lightlist = nullptr;
+		vertcount = 0;
+		dynlightindex = -1;
+		return;
+	}
 	if (translucent)
 	{
 		flags |= HWF_TRANSLUCENT;

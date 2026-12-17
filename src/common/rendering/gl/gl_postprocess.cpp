@@ -435,16 +435,7 @@ void FGLRenderer::DrawPresentTexture(const IntRect &box, bool applyGamma)
 	mBuffers->BindDitherTexture(1);
 
 	glActiveTexture(GL_TEXTURE0);
-	if (ViewportLinearScale())
-	{
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-	}
-	else
-	{
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-	}
+	PPGLTexture::SetBoundFilter(0, ViewportLinearScale() ? GL_LINEAR : GL_NEAREST);	// (the texture its caller bound at unit 0)
 
 	mPresentShader->Bind();
 	if (!applyGamma || framebuffer->IsHWGammaActive())

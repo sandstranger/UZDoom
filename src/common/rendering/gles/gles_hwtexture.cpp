@@ -124,6 +124,7 @@ unsigned int FHardwareTexture::CreateTexture(unsigned char * buffer, int w, int 
 	if (firstCall)
 	{
 		glGenTextures(1, &glTexID);
+		samplerKey = 0;	// (a new texture: its sampler state is the defaults)
 	}
 
 	int textureBinding = UINT_MAX;
@@ -391,7 +392,10 @@ unsigned int FHardwareTexture::CreateCompressedTexture(unsigned char* buffer, in
 	}
 
 	if (glTexID == 0)
+	{
 		glGenTextures(1, &glTexID);
+		samplerKey = 0;
+	}
 	int textureBinding = 0;
 	if (texunit == -1) glGetIntegerv(GL_TEXTURE_BINDING_2D, &textureBinding);
 	if (texunit > 0) glActiveTexture(GL_TEXTURE0 + texunit);
@@ -544,7 +548,10 @@ bool FHardwareTexture::CreateCompressed(FImageSource *src, int texunit, bool red
 	auto upload = [&](const uint8_t *base, size_t baseSize, int bw, int bh, int baseMips, int uploadFormat)
 	{
 		if (glTexID == 0)
+		{
 			glGenTextures(1, &glTexID);
+			samplerKey = 0;
+		}
 		if (texunit > 0) glActiveTexture(GL_TEXTURE0 + texunit);
 		if (texunit >= 0) lastbound[texunit] = glTexID;
 		glBindTexture(GL_TEXTURE_2D, glTexID);
@@ -723,7 +730,10 @@ bool FHardwareTexture::CreateFromASTCSource(FTexture *tex, uint64_t key, int tex
 		return false;
 
 	if (glTexID == 0)
+	{
 		glGenTextures(1, &glTexID);
+		samplerKey = 0;
+	}
 	if (texunit > 0) glActiveTexture(GL_TEXTURE0 + texunit);
 	if (texunit >= 0) lastbound[texunit] = glTexID;
 	glBindTexture(GL_TEXTURE_2D, glTexID);
@@ -776,7 +786,7 @@ bool FHardwareTexture::BindOrCreate(FTexture *tex, int texunit, int clampmode, i
 		if (src && src->IsGPUOnly() && !(flags & CTF_Indexed) && !tex->isHardwareCanvas() && CreateCompressed(src, texunit, (flags & CTF_ReduceQuality) != 0, needmipmap))
 		{
 			if (forcenofilter && clampmode <= CLAMP_XY) clampmode += CLAMP_NOFILTER - CLAMP_NONE;
-			GLRenderer->mSamplerManager->Bind(texunit, clampmode, 255);
+			GLRenderer->mSamplerManager->BindCached(texunit, clampmode, samplerKey);
 			return true;
 		}
 
@@ -787,7 +797,7 @@ bool FHardwareTexture::BindOrCreate(FTexture *tex, int texunit, int clampmode, i
 			if (sourceKey != 0 && CreateFromASTCSource(tex, sourceKey, texunit))
 			{
 				if (forcenofilter && clampmode <= CLAMP_XY) clampmode += CLAMP_NOFILTER - CLAMP_NONE;
-				GLRenderer->mSamplerManager->Bind(texunit, clampmode, 255);
+				GLRenderer->mSamplerManager->BindCached(texunit, clampmode, samplerKey);
 				return true;
 			}
 			astcSourceKey = sourceKey;	// (CreateTexture records the chain)
@@ -827,7 +837,7 @@ bool FHardwareTexture::BindOrCreate(FTexture *tex, int texunit, int clampmode, i
 		}
 	}
 	if (forcenofilter && clampmode <= CLAMP_XY) clampmode += CLAMP_NOFILTER - CLAMP_NONE;
-	GLRenderer->mSamplerManager->Bind(texunit, clampmode, 255);
+	GLRenderer->mSamplerManager->BindCached(texunit, clampmode, samplerKey);
 	return true;
 }
 

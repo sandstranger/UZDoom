@@ -1456,8 +1456,13 @@ void HWSprite::Process(HWDrawInfo *di, AActor* thing, sector_t * sector, area_t 
 		z2 = z2 * spbias + vpz * vpbias;
 	}
 
-	// out of the 3D frustum or behind what was drawn opaque (hw_culling.h); models have no quad to go by
-	if (!modelframe && !HW_SpriteVisible(di->mFrustum, x1, y1, z1, x2, y2, z2, x, y, z, offx, offy)) return;
+	// out of the 3D frustum or behind what was drawn opaque (hw_culling.h); models have no quad to go by. A plain Y
+	// billboard is drawn as these corners (CalculateVertices): tested as that quad
+	const bool plainQuad = !isSpriteShadow && (thing->renderflags & RF_SPRITETYPEMASK) == RF_FACESPRITE &&
+		!(thing->renderflags & (RF_ROLLSPRITE | RF_FORCEXYBILLBOARD)) &&
+		!(thing->renderflags2 & (RF2_ANGLEDROLL | RF2_BILLBOARDFACECAMERA | RF2_ISOMETRICSPRITES)) &&
+		gl_billboard_mode != 1 && !gl_billboard_faces_camera && offx == 0.f && offy == 0.f;
+	if (!modelframe && !HW_SpriteVisible(di->mFrustum, x1, y1, z1, x2, y2, z2, x, y, z, offx, offy, plainQuad)) return;
 
 	// light calculation
 
