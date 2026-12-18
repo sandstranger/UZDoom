@@ -133,7 +133,7 @@ void GLBuffer::FlushStaged()
 		const size_t start = std::min(range.first, end);
 		const size_t size = std::min(range.second, end - start);
 		if (size == 0) continue;
-		void *p = gles.useMappedBuffers ? glMapBufferRange(mUseType, start, size, GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT | GL_MAP_INVALIDATE_RANGE_BIT) : nullptr;
+		void *p = gles.useMappedBuffers ? glMapBufferRange(mUseType, start, size, GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT) : nullptr;
 		if (p)
 		{
 			memcpy(p, mStaging + start, size);

@@ -1026,7 +1026,7 @@ size_t FGLRenderState::UploadStream(StreamBuffer &buf, unsigned int target, size
 		}
 	}
 	offset = buf.pos;
-	void *p = glMapBufferRange(target, (GLintptr)offset, (GLsizeiptr)bytes, GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT | GL_MAP_INVALIDATE_RANGE_BIT);
+	void *p = glMapBufferRange(target, (GLintptr)offset, (GLsizeiptr)bytes, GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
 	if (p != nullptr)
 	{
 		memcpy(p, data, bytes);
