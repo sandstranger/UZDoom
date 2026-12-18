@@ -827,22 +827,37 @@ void OpenGLFrameBuffer::UpdateBackgroundCache(bool flush) {
 				loaded.tex->SetHardwareState(IHardwareTexture::HardwareState::READY, loaded.texUnit);
 			}
 			else {
-				// If we have pixels to upload, upload them here
+				// If we have pixels to upload, upload them here: on this, the drawing context, which orders the upload before
+				// every later draw. No fence, no flush, no wait: the texture is ready now (each upload here used to flush the
+				// context, and a flushing call such as a level's precache then blocked on the GPU for every one of them)
 				if (loaded.pixels) {
+					unsigned int uploaded;
 					if (loaded.imgSource->IsGPUOnly()) {
-						loaded.tex->BackgroundCreateCompressedTexture(&loaded.uploadFence, loaded.pixels, loaded.pixelsSize, loaded.totalDataSize, loaded.pixelW, loaded.pixelH, loaded.glFormat ? loaded.glFormat : loaded.imgSource->getGLFormat(), loaded.texUnit, loaded.mipLevels, "OpenGLFrameBuffer::UpdateBackgroundCache()", !loaded.flags.CreateMips, false, false);	// (the loader left the levels out)
+						uploaded = loaded.tex->BackgroundCreateCompressedTexture(nullptr, loaded.pixels, loaded.pixelsSize, loaded.totalDataSize, loaded.pixelW, loaded.pixelH, loaded.glFormat ? loaded.glFormat : loaded.imgSource->getGLFormat(), loaded.texUnit, loaded.mipLevels, "OpenGLFrameBuffer::UpdateBackgroundCache()", !loaded.flags.CreateMips, false, false);	// (the loader left the levels out)
 					}
 					else {
-						loaded.tex->BackgroundCreateTexture(&loaded.uploadFence, loaded.pixels, loaded.pixelW, loaded.pixelH, loaded.texUnit, loaded.flags.CreateMips, false, "OpenGLFrameBuffer::UpdateBackgroundCache()", !loaded.flags.CreateMips);
+						uploaded = loaded.tex->BackgroundCreateTexture(nullptr, loaded.pixels, loaded.pixelW, loaded.pixelH, loaded.texUnit, loaded.flags.CreateMips, false, "OpenGLFrameBuffer::UpdateBackgroundCache()", !loaded.flags.CreateMips);
 					}
 
 					dataLoaded += loaded.totalDataSize;
 					free(loaded.pixels);
 					loaded.pixels = nullptr;
-				}
 
-				// If the texture isn't available yet, we need to recycle this object into the queue and check again next frame
-				if (loaded.uploadFence != GL_NONE) {
+					if (uploaded > 0 && loaded.tex->SwapToLoadedImage()) {
+						loaded.tex->SetHardwareState(IHardwareTexture::HardwareState::READY, loaded.texUnit);
+						if (loaded.gtex && loaded.texUnit == 0) loaded.gtex->SetTranslucent(loaded.flags.OutputIsTranslucent);
+					}
+					else {
+						loaded.tex->DestroyLoadedImage();
+						loaded.tex->CreateInvalid(loaded.texUnit);
+						loaded.tex->SetHardwareState(IHardwareTexture::HardwareState::READY, loaded.texUnit);
+						Printf(TEXTCOLOR_YELLOW"glFrameBuffer: A texture failed to upload. (%s)\n", fileSystem.GetFileFullPath(loaded.lump).c_str());
+					}
+				}
+#ifndef __ANDROID__
+				// An auxiliary context's upload (the loader threads, GLX/WGL): ready once its fence says so. If it isn't
+				// yet, we need to recycle this object into the queue and check again next frame
+				else if (loaded.uploadFence != GL_NONE) {
 					if(!glIsSync(loaded.uploadFence)) {
 						Printf(TEXTCOLOR_YELLOW"glFrameBuffer: A sync object has degraded.\n");
 					}
@@ -881,6 +896,13 @@ void OpenGLFrameBuffer::UpdateBackgroundCache(bool flush) {
 					assert(0);
 					Printf(TEXTCOLOR_YELLOW"glFrameBuffer: A texture failed to create a fence. (%s)\n", fileSystem.GetFileFullPath(loaded.lump).c_str());
 				}
+#else
+				// (no auxiliary contexts on Android: the loader threads leave every texture's pixels to this one)
+				else {
+					assert(0);
+					Printf(TEXTCOLOR_YELLOW"glFrameBuffer: A texture came without its pixels. (%s)\n", fileSystem.GetFileFullPath(loaded.lump).c_str());
+				}
+#endif
 			}
 		}
 	}
@@ -1900,7 +1922,15 @@ void OpenGLFrameBuffer::UpdateShadowMap()
 
 void OpenGLFrameBuffer::WaitForCommands(bool finish)
 {
+#ifdef __ANDROID__
+	// No glFinish on the phone: it ends the tile pass and waits for the whole GPU. The callers (a level's geometry
+	// copied into every pipeline buffer, the save picture) rewrite the buffers of frames still drawing; those frames'
+	// fences went to the GPU with their swaps, so waiting on them flushes nothing. The light, bone and viewpoint
+	// buffers turn with the same frames.
+	if (mVertexData) mVertexData->WaitAllSyncs();
+#else
 	glFinish();
+#endif
 }
 
 void OpenGLFrameBuffer::SetSaveBuffers(bool yes)

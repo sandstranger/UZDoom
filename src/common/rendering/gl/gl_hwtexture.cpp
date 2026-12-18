@@ -659,13 +659,18 @@ unsigned int FHardwareTexture::BackgroundCreateCompressedTexture(GLsync* fence, 
 	glInfo.bytes = uploaded;
 
 
+	// No fence: uploaded on the drawing context, which orders the upload before every later draw, nothing to wait for
+	// nor to flush (a flush ends the tile pass, a finish waits for the whole GPU). A fence only for an auxiliary
+	// context's upload (the loader threads on GLX/WGL), which the drawing context must not use before it is done;
+	// its flush is that context's own and sends the fence on. Never on Android: no auxiliary contexts there.
+#ifndef __ANDROID__
 	if (fence != nullptr) {
 		*fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
 		glFlush();
 	}
-	else {
-		glFinish();
-	}
+#else
+	(void)fence;
+#endif
 
 	return glInfo.glTexID;
 }
@@ -902,13 +907,18 @@ unsigned int FHardwareTexture::BackgroundCreateTexture(GLsync* fence, unsigned c
 
 	if (texunit > 0) glActiveTexture(GL_TEXTURE0);
 
+	// No fence: uploaded on the drawing context, which orders the upload before every later draw, nothing to wait for
+	// nor to flush (a flush ends the tile pass, a finish waits for the whole GPU). A fence only for an auxiliary
+	// context's upload (the loader threads on GLX/WGL), which the drawing context must not use before it is done;
+	// its flush is that context's own and sends the fence on. Never on Android: no auxiliary contexts there.
+#ifndef __ANDROID__
 	if (fence != nullptr) {
 		*fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
 		glFlush();
 	}
-	else {
-		glFinish();
-	}
+#else
+	(void)fence;
+#endif
 	
 	return glInfo.glTexID;
 }

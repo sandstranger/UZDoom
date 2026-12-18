@@ -176,6 +176,16 @@ public:
 		mVertexBuffer->GPUWaitSync();
 	}
 
+	// every pipeline buffer's last frame done on the GPU: their fences went out with those frames' swaps, waiting on
+	// them flushes nothing (WaitForCommands on Android, in place of a glFinish)
+	void WaitAllSyncs()
+	{
+		for (int n = 0; n < mPipelineNbr; n++)
+		{
+			mVertexBufferPipeline[n]->GPUWaitSync();
+		}
+	}
+
 	int GetPipelinePos()
 	{
 		return mPipelinePos;

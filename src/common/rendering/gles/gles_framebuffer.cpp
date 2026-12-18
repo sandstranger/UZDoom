@@ -465,7 +465,15 @@ void OpenGLFrameBuffer::SetSceneRenderTarget(bool useSSAO)
 
 void OpenGLFrameBuffer::WaitForCommands(bool finish)
 {
+#ifdef __ANDROID__
+	// No glFinish on the phone: it ends the tile pass and waits for the whole GPU. The callers (a level's geometry
+	// copied into every pipeline buffer, the save picture) rewrite the buffers of frames still drawing; those frames'
+	// fences went to the GPU with their swaps, so waiting on them flushes nothing. The light, bone and viewpoint
+	// buffers turn with the same frames.
+	if (mVertexData) mVertexData->WaitAllSyncs();
+#else
 	glFinish();
+#endif
 }
 
 //===========================================================================
