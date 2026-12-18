@@ -56,21 +56,21 @@ bool IsMPG123Present()
 #if !defined DYN_MPG123
 	return true;
 #else
-	static bool cached_result = false;
-	static bool done = false;
-
-	if (!done)
+	// (thread-safe, as IsSndFilePresent: decoders are made on several threads at once)
+	static const bool cached_result = []()
 	{
-		done = true;
+#if ANDROID
+		return MPG123Module.Load({MPG123LIB});
+#else
 		auto abspath = FModule_GetProgDir() + "/" MPG123LIB;
-		cached_result = MPG123Module.Load({abspath.c_str(), MPG123LIB});
-	}
+		return MPG123Module.Load({abspath.c_str(), MPG123LIB});
+#endif
+	}();
 	return cached_result;
 #endif
 }
 
 
-static bool inited = false;
 
 
 off_t MPG123Decoder::file_lseek(void *handle, off_t offset, int whence)
@@ -114,12 +114,9 @@ MPG123Decoder::~MPG123Decoder()
 
 bool MPG123Decoder::open(MusicIO::FileInterface *reader)
 {
-    if(!inited)
-    {
-		if (!IsMPG123Present()) return false;
-		if(mpg123_init() != MPG123_OK) return false;
-		inited = true;
-    }
+	// once, by a thread-safe static (decoders are made on several threads at once)
+	static const bool inited = IsMPG123Present() && mpg123_init() == MPG123_OK;
+	if (!inited) return false;
 
 	Reader = reader;
 

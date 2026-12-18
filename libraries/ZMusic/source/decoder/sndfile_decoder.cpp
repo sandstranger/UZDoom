@@ -55,19 +55,21 @@ extern "C" int IsSndFilePresent()
 #if !defined DYN_SNDFILE
 	return true;
 #else
-	static bool cached_result = false;
-	static bool done = false;
-
-	if (!done)
+	// Decoders are made on several threads at once (UZDoom's sound precache): the library is loaded once by a
+	// thread-safe static, never seen as missing by a thread that comes while another one is loading it
+	static const bool cached_result = []()
 	{
-		done = true;
-        for (auto libname : libnames)
-        {
-            auto abspath = FModule_GetProgDir() + "/" + libname;
-            cached_result = SndFileModule.Load({ abspath.c_str(), libname });
-            if (cached_result) break;
-        }
-	}
+		for (auto libname : libnames)
+		{
+#if ANDROID
+			if (SndFileModule.Load({ libname })) return true;
+#else
+			auto abspath = FModule_GetProgDir() + "/" + libname;
+			if (SndFileModule.Load({ abspath.c_str(), libname })) return true;
+#endif
+		}
+		return false;
+	}();
 	return cached_result;
 #endif
 }
