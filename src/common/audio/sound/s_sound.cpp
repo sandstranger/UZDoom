@@ -688,13 +688,6 @@ FSoundChan *SoundEngine::StartSound(int type, const void *source,
 	float pitch;
 	FSoundChan *chan;
 
-	// PICKUPDBG (temporary)
-	const bool pickupDebug = (flags & CHANF_MAYBE_LOCAL) != 0;
-	if (pickupDebug)
-		Printf("PICKUPDBG start '%s' (%d) vol %.3f atten %.3f pitch %.3f start %.3f flags 0x%x type %d nosfx %d enabled %d block %d paused %d\n",
-			isValidSoundId(sound_id) ? GetSoundName(sound_id) : "?", sound_id.index(), volume, attenuation, spitch, startTime,
-			(int)flags, type, (int)nosfx, (int)SoundEnabled(), (int)blockNewSounds, (int)SoundPaused);
-
 	if (!isValidSoundId(sound_id) || volume <= 0 || nosfx || !SoundEnabled() || blockNewSounds)
 		return NULL;
 
@@ -910,11 +903,6 @@ FSoundChan *SoundEngine::StartSound(int type, const void *source,
 	}
 
 	pitch = spitch > 0 ? spitch : CalcPitch(sfx->PitchMask, defpitch, defpitchmax);
-	if (pickupDebug)
-		Printf("PICKUPDBG play '%s' lump %d data %d len %u ms vol %.3f atten %.3f pitch %.3f near %d evicted %d listener %d pos %.1f %.1f %.1f\n",
-			sfx->name.GetChars(), sfx->lumpnum, (int)sfx->data.isValid(), sfx->data.isValid() ? GSnd->GetMSLength(sfx->data) : 0u,
-			volume, attenuation, pitch, near_limit, (chanflags & CHANF_EVICTED) ? 1 : 0, source == listener.ListenerObject ? 1 : 0,
-			pos.X, pos.Y, pos.Z);
 	if (chanflags & CHANF_EVICTED)
 	{
 		chan = NULL;
@@ -996,11 +984,6 @@ FSoundChan *SoundEngine::StartSound(int type, const void *source,
 		if (handleOut != nullptr) {
 			*handleOut = LastSoundHandle;
 		}
-	}
-	if (pickupDebug)
-	{
-		if (chan != NULL) GSnd->DebugChannel(chan, "started");
-		else Printf("PICKUPDBG no channel\n");
 	}
 
 	return chan;
@@ -1970,9 +1953,6 @@ void SoundEngine::UpdateSounds(int time)
 				GSnd->UpdateSoundParams3D(&listener, chan, !!(chan->ChanFlags & CHANF_AREA), pos, vel);
 			}
 		}
-		// PICKUPDBG (temporary)
-		if ((chan->ChanFlags & CHANF_MAYBE_LOCAL) && !reserved && chan->SysChannel != NULL)
-			GSnd->DebugChannel(chan, "update");
 
 		if (!reserved) {
 			chan->ChanFlags &= ~CHANF_JUSTSTARTED;

@@ -3012,53 +3012,6 @@ float OpenALSoundRenderer::GetAudibility(FISoundChannel *chan)
 }
 
 
-// PICKUPDBG (temporary): pickup sounds went almost silent at random from one engine start to the next
-void OpenALSoundRenderer::DebugChannel(FISoundChannel *chan, const char *where)
-{
-	if (chan == NULL || chan->SysChannel == NULL)
-	{
-		Printf("PICKUPDBG %s: no source\n", where);
-		return;
-	}
-	const ALuint source = GET_PTRID(chan->SysChannel);
-	ALint state = 0, relative = 0, buffer = 0, offset = 0, freq = 0, size = 0, bits = 0, chans = 0, directFilter = 0;
-	ALfloat gain = 0, maxGain = 0, pitch = 0, refDist = 0, rolloff = 0, listenerGain = 0, pos[3] = {}, lpGain = -1, lpGainHF = -1;
-	alGetSourcei(source, AL_SOURCE_STATE, &state);
-	alGetSourcei(source, AL_SOURCE_RELATIVE, &relative);
-	alGetSourcei(source, AL_BUFFER, &buffer);
-	alGetSourcei(source, AL_SAMPLE_OFFSET, &offset);
-	alGetSourcef(source, AL_GAIN, &gain);
-	alGetSourcef(source, AL_MAX_GAIN, &maxGain);
-	alGetSourcef(source, AL_PITCH, &pitch);
-	alGetSourcef(source, AL_REFERENCE_DISTANCE, &refDist);
-	alGetSourcef(source, AL_ROLLOFF_FACTOR, &rolloff);
-	alGetSourcefv(source, AL_POSITION, pos);
-	if (EnvSlot)
-	{
-		alGetSourcei(source, AL_DIRECT_FILTER, &directFilter);
-		if (directFilter != 0)
-		{
-			alGetFilterf((ALuint)directFilter, AL_LOWPASS_GAIN, &lpGain);
-			alGetFilterf((ALuint)directFilter, AL_LOWPASS_GAINHF, &lpGainHF);
-		}
-	}
-	if (buffer != 0)
-	{
-		alGetBufferi((ALuint)buffer, AL_FREQUENCY, &freq);
-		alGetBufferi((ALuint)buffer, AL_SIZE, &size);
-		alGetBufferi((ALuint)buffer, AL_BITS, &bits);
-		alGetBufferi((ALuint)buffer, AL_CHANNELS, &chans);
-	}
-	alGetListenerf(AL_GAIN, &listenerGain);
-	getALError();
-	Printf("PICKUPDBG %s: src %u state 0x%x rel %d pos %.1f %.1f %.1f gain %.3f max %.3f pitch %.3f ref %.4f rolloff %.3f "
-		"offset %d buf %d (%d Hz %d bytes %d bit %d ch) direct filter %d lp %.3f hf %.4f listener %.3f sfxvol %.3f "
-		"water %d paused %d envslot %u bound %u chanflags 0x%x distsqr %.1f distscale %.3f manual %d aud %.4f\n",
-		where, source, state, relative, pos[0], pos[1], pos[2], gain, maxGain, pitch, refDist, rolloff, offset, buffer, freq,
-		size, bits, chans, directFilter, lpGain, lpGainHF, listenerGain, SfxVolume.load(), (int)WasInWater, (int)SFXPaused, EnvSlot,
-		EnvSlotBound, chan->ChanFlags, chan->DistanceSqr, chan->DistanceScale, (int)chan->ManualRolloff, GetAudibility(chan));
-}
-
 void OpenALSoundRenderer::PrintStatus()
 {
 	Printf("Output device: " TEXTCOLOR_ORANGE"%s\n", alcGetString(Device, ALC_DEVICE_SPECIFIER));

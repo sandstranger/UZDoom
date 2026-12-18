@@ -142,8 +142,6 @@ public:
 
 	// Gets a channel's audibility (real volume).
 	virtual float GetAudibility(FISoundChannel *chan) = 0;
-	// PICKUPDBG (temporary): the channel's source state into the log
-	virtual void DebugChannel(FISoundChannel *chan, const char *where) {}
 
 	// Synchronizes following sound startups.
 	virtual void Sync (bool sync) = 0;
