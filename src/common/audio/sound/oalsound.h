@@ -155,6 +155,7 @@ public:
 
 	virtual void MarkStartTime(FISoundChannel*, float startTime);
 	virtual float GetAudibility(FISoundChannel*);
+	virtual void DebugChannel(FISoundChannel *chan, const char *where);
 
 
 	virtual bool IsValid();
