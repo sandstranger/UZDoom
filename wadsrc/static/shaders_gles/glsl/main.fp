@@ -64,7 +64,7 @@ varying mediump vec4 vEyeNormal;
 // textures of their own (the GLES 2.0 path, up to 4).
 varying vec3 vLightmap;
 
-vec3 LightmapColor(vec3 lm)
+mediump vec3 LightmapColor(vec3 lm)
 {
 #ifdef LIGHTMAP_ARRAY
 	return texture(LightMap, lm).rgb;
@@ -78,19 +78,22 @@ vec3 LightmapColor(vec3 lm)
 }
 #endif
 
+// Colors, unit vectors and material factors: mediump (half floats where the GPU has them: half the registers and twice
+// the arithmetic a cycle on tile-based GPUs), finer than the 8 bits a channel they come from and go to. Positions,
+// distances, texture coordinates and the light and fog equations keep the default (highp where the stage has it).
 struct Material
 {
-	vec4 Base;
-	vec4 Bright;
-	vec4 Glow;
-	vec3 Normal;
-	vec3 Specular;
-	float Glossiness;
-	float SpecularLevel;
+	mediump vec4 Base;
+	mediump vec4 Bright;
+	mediump vec4 Glow;
+	mediump vec3 Normal;
+	mediump vec3 Specular;
+	mediump float Glossiness;
+	mediump float SpecularLevel;
 	// PBR materials (material_pbr.fp, GLSL ES 3.00 only)
-	float Metallic;
-	float Roughness;
-	float AO;
+	mediump float Metallic;
+	mediump float Roughness;
+	mediump float AO;
 };
 
 vec4 Process(vec4 color);
@@ -120,7 +123,7 @@ const int TEXF_ClampY = 0x80000;
 //
 //===========================================================================
 
-float grayscale(vec4 color)
+mediump float grayscale(mediump vec4 color)
 {
 	return dot(color.rgb, vec3(0.3, 0.56, 0.14));
 }
@@ -131,11 +134,11 @@ float grayscale(vec4 color)
 //
 //===========================================================================
 
-vec4 dodesaturate(vec4 texel, float factor)
+mediump vec4 dodesaturate(mediump vec4 texel, mediump float factor)
 {
 	if (factor != 0.0)
 	{
-		float gray = grayscale(texel);
+		mediump float gray = grayscale(texel);
 		return mix (texel, vec4(gray,gray,gray,texel.a), factor);
 	}
 	else
@@ -150,7 +153,7 @@ vec4 dodesaturate(vec4 texel, float factor)
 //
 //===========================================================================
 
-vec4 desaturate(vec4 texel)
+mediump vec4 desaturate(mediump vec4 texel)
 {
 #if (DEF_DO_DESATURATE == 1)
 	return dodesaturate(texel, uDesaturationFactor);
@@ -312,9 +315,9 @@ vec3 rgb2hsv(vec3 c)
 //
 //===========================================================================
 
-vec4 getTexel(vec2 st)
+mediump vec4 getTexel(vec2 st)
 {
-	vec4 texel = texture2D(tex, st);
+	mediump vec4 texel = texture2D(tex, st);
 
 #if (DEF_TEXTURE_MODE == 1)
 
@@ -330,7 +333,7 @@ vec4 getTexel(vec2 st)
 
 #elif (DEF_TEXTURE_MODE == 4)// TM_ALPHATEXTURE
 
-	float gray = grayscale(texel);
+	mediump float gray = grayscale(texel);
 	texel = vec4(1.0, 1.0, 1.0, gray*texel.a);
 
 #elif (DEF_TEXTURE_MODE == 5)// TM_CLAMPY
@@ -751,11 +754,11 @@ mat3 cotangent_frame(vec3 n, vec3 p, vec2 uv)
 	return mat3(t * invmax, b * invmax, n);
 }
 
-vec3 ApplyNormalMap(vec2 texcoord)
+mediump vec3 ApplyNormalMap(vec2 texcoord)
 {
 	vec3 interpolatedNormal = normalize(vWorldNormal.xyz);
 
-	vec3 map = texture2D(normaltexture, texcoord).xyz;
+	mediump vec3 map = texture2D(normaltexture, texcoord).xyz;
 	map = map * 255./127. - 128./127.; // Math so "odd" because 0.5 cannot be precisely described in an unsigned format
 	map.y = -map.y;	// green up
 
@@ -763,7 +766,7 @@ vec3 ApplyNormalMap(vec2 texcoord)
 	return normalize(tbn * map);
 }
 #else
-vec3 ApplyNormalMap(vec2 texcoord)
+mediump vec3 ApplyNormalMap(vec2 texcoord)
 {
 #if VARYING_NORMAL
 	return normalize(vWorldNormal.xyz);
@@ -801,7 +804,7 @@ void SetMaterialProps(inout Material material, vec2 texCoord)
 
 	#if (DEF_TEXTURE_FLAGS & 0x2)
 	{
-		vec4 Detail = texture2D(detailtexture, texCoord.st * uDetailParms.xy) * uDetailParms.z;
+		mediump vec4 Detail = texture2D(detailtexture, texCoord.st * uDetailParms.xy) * uDetailParms.z;
 		material.Base *= Detail;
 	}
 	#endif
@@ -828,13 +831,13 @@ void SetMaterialProps(inout Material material, vec2 texCoord)
 //
 //===========================================================================
 
-vec4 getLightColor(Material material, float fogdist, float fogfactor)
+mediump vec4 getLightColor(Material material, float fogdist, mediump float fogfactor)
 {
-	vec4 color = vColor;
+	mediump vec4 color = vColor;
 
 #if (DEF_USE_U_LIGHT_LEVEL == 1)
 	{
-		float newlightlevel = 1.0 - R_DoomLightingEquation(uLightLevel);
+		mediump float newlightlevel = 1.0 - R_DoomLightingEquation(uLightLevel);
 		color.rgb *= newlightlevel;
 	}
 #else
@@ -918,7 +921,7 @@ vec4 getLightColor(Material material, float fogdist, float fogfactor)
 //
 //===========================================================================
 
-vec4 applyFog(vec4 frag, float fogfactor)
+mediump vec4 applyFog(mediump vec4 frag, mediump float fogfactor)
 {
 	return vec4(mix(uFogColor.rgb, frag.rgb, fogfactor), frag.a);
 }
@@ -949,15 +952,15 @@ void main()
 #else
 	Material material = ProcessMaterial();
 #endif
-	vec4 frag = material.Base;
+	mediump vec4 frag = material.Base;
 
 #ifndef NO_ALPHATEST
 	if (frag.a <= uAlphaThreshold) discard;
 #endif
 
 #ifdef DITHERTRANS
-	int index = (int(pixelpos.x) % 2) * 2 + int(pixelpos.y) % 2;
-	if (index != 2) discard;
+	// one pixel of each 2 x 2 (GLSL ES 1.00 has no integer %: mod of the floored position, the same for negative ones)
+	if (mod(floor(pixelpos.x), 2.0) != 1.0 || mod(floor(pixelpos.y), 2.0) != 0.0) discard;
 #endif
 
 	#if defined(DIRECT_COPY)
@@ -966,7 +969,7 @@ void main()
 	#elif (DEF_FOG_2D == 0)	// check for special 2D 'fog' mode.
 	{
 		float fogdist = 0.0;
-		float fogfactor = 0.0;
+		mediump float fogfactor = 0.0;	// exp2 of the (highp) distance: 0..1
 
 		//
 		// calculate fog factor
@@ -1013,8 +1016,8 @@ void main()
 	{
 		#if (DEF_TEXTURE_MODE == 7)
 		{
-			float gray = grayscale(frag);
-			vec4 cm = (uObjectColor + gray * (uAddColor - uObjectColor)) * 2.0;
+			mediump float gray = grayscale(frag);
+			mediump vec4 cm = (uObjectColor + gray * (uAddColor - uObjectColor)) * 2.0;
 			frag = vec4(clamp(cm.rgb, 0.0, 1.0), frag.a);
 		}
 		#endif

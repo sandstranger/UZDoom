@@ -257,8 +257,6 @@ public:
 private:
 
 	unsigned int hShader;
-	unsigned int hVertProg;
-	unsigned int hFragProg;
 	FName mName;
 
 	FBufferedUniform1f muDesaturation;
@@ -331,16 +329,11 @@ private:
 
 	FShader *BuildVariant(const FString &extraDefines, const char *what);
 
-#ifdef ANDROID
-	// FShaderCollection::PrefetchSources: Load() only starts converting the sources.
-	static bool sPrefetchOnly;
-#endif
-
 public:
 	FShader(const char *name)
 		: mName(name)
 	{
-		hShader = hVertProg = hFragProg = 0;
+		hShader = 0;
 	}
 
 	~FShader();
@@ -427,10 +420,6 @@ public:
 	bool CompileNextShader();
 	bool IsCompiled() const { return mCompileState == -1; }
 	int ProgramCount() const;
-#ifdef ANDROID
-	// Starts converting the sources of all programs of the collection on worker threads.
-	void PrefetchSources();
-#endif
 	FShader *BindEffect(int effect);
 	int PrewarmVariants(const TArray<FString> &recorded);
 

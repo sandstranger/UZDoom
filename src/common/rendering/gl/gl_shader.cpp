@@ -45,14 +45,7 @@
 #include <memory>
 #if ANDROID
 #include "SDL.h"
-#include <algorithm>
-#include <condition_variable>
-#include <deque>
-#include <mutex>
-#include <string_view>
-#include <thread>
-#include <unordered_map>
-#include <vector>
+#include <string>
 #endif
 
 EXTERN_CVAR(Bool, r_skipmats)
@@ -76,32 +69,30 @@ namespace OpenGLRenderer
 {
 
 #if ANDROID
-    // Desktop GLSL fed to NG-GL4ES (SPIRV-Cross) and the GLSL ES version it must emit (part of
-    // the program cache key). The Android GL renderer is a GLES 3.2 renderer: GLSL ES 3.20.
-    constexpr int NGGL4ES_SOURCE_GLSL = 410;
-    constexpr int NGGL4ES_TARGET_ESSL = 320;
-    int NGGL4ESTargetESSL()
-    {
-        return NGGL4ES_TARGET_ESSL;
-    }
+	// The Android GL renderer is a GLES 3.2 renderer: every shader of it is GLSL ES 3.20 with these defaults in front
+	// (ES fragment shaders have no default float precision, and the ViewpointUBO block is the first thing that needs
+	// one: without them Mali rejects every fragment shader, "S0032: no default precision defined for member
+	// 'ProjectionMatrix'"), and gl_ClipDistance where the context has it (an #extension goes before any other token).
+	// The rest is the text of the desktop shaders, which is GLSL ES 3.20 as well.
+	FString EsslHeader()
+	{
+		FString header = "#version 320 es\n";
+		if (!(gl.flags & RFL_NO_CLIP_PLANES)) header << "#extension GL_EXT_clip_cull_distance : enable\n";
+		header << "precision highp int;\nprecision highp float;\nprecision highp sampler2D;\nprecision highp sampler2DArray;\n"
+			"precision highp samplerCube;\nprecision highp sampler3D;\n";
+		return header;
+	}
+
+	// What a shader the driver refuses as GLSL ES 3.20 is given to NG-GL4ES as (BuildProgram): the same text as
+	// desktop GLSL, and the GLSL ES version the converter must emit.
+	constexpr int NGGL4ES_SOURCE_GLSL = 410;
+	constexpr int NGGL4ES_TARGET_ESSL = 320;
 
     typedef char* (*GLSLtoGLSLES_t)(const char*, GLenum, unsigned int, unsigned int, int*);
 	static void* ngGL4ESPTR = nullptr;
 	static GLSLtoGLSLES_t GLSLtoGLSLES_c = nullptr;
 
-	// On the render thread, before any worker can run a conversion.
-	static void LoadConverter()
-	{
-		if (GLSLtoGLSLES_c == nullptr)
-		{
-			if (ngGL4ESPTR == nullptr) ngGL4ESPTR = SDL_LoadObject("libng_gl4es.so");
-			if (ngGL4ESPTR != nullptr) GLSLtoGLSLES_c = (GLSLtoGLSLES_t)SDL_LoadFunction(ngGL4ESPTR, "GLSLtoGLSLES_c");
-			if (GLSLtoGLSLES_c == nullptr) I_FatalError("Unable to load the GLSL converter (libng_gl4es.so): %s\n", SDL_GetError());
-		}
-	}
-
-	// The GLES renderer's post-process shaders: the converter if it can be loaded, else they are
-	// patched to GLSL ES directly (no fatal error).
+	// Loaded the first time a shader needs it (BuildProgram, and the GLES renderer's mods' shaders).
 	bool TryLoadShaderConverter()
 	{
 		if (GLSLtoGLSLES_c == nullptr)
@@ -112,183 +103,37 @@ namespace OpenGLRenderer
 		return GLSLtoGLSLES_c != nullptr;
 	}
 
-	// GLSL -> SPIR-V -> GLSL ES: CPU work only, no GL calls. NG-GL4ES's converter is reentrant
-	// (glslang with per-thread pools, a SPIRV-Tools optimizer per thread, a SPIRV-Cross context
-	// per call).
-	static std::string RunConverter(const char *source, bool isVertexShader)
-	{
+	// Desktop GLSL -> SPIR-V -> GLSL ES 3.20. The source as it was when the converter is not there or cannot
+	// convert it (the driver reports what is wrong with it then).
+    std::string ConvertShaderToGLES(const char* shaderSource, bool isVertexShader)
+    {
+		if (!TryLoadShaderConverter()) return shaderSource;
 		int returnCode = 0;
-		char *glesShader = GLSLtoGLSLES_c(source, isVertexShader ? GL_VERTEX_SHADER : GL_FRAGMENT_SHADER,
+		char *glesShader = GLSLtoGLSLES_c(shaderSource, isVertexShader ? GL_VERTEX_SHADER : GL_FRAGMENT_SHADER,
 			NGGL4ES_TARGET_ESSL, NGGL4ES_SOURCE_GLSL, &returnCode);
-		if (glesShader == nullptr) return source;	// the driver reports what is wrong with it
+		if (glesShader == nullptr) return shaderSource;
 		std::string result = glesShader;
 		free(glesShader);
 		return result;
-	}
-
-	//==========================================================================
-	//
-	// Conversions done ahead on worker threads. When a shader collection starts
-	// compiling, the sources of all its programs that are not in the binary
-	// cache are queued (FShaderCollection::PrefetchSources); the render thread
-	// then only compiles and links, and takes queued conversions itself while it
-	// waits for one. The conversion was nearly all of the time the startup
-	// spent building programs (about 0.4 s per program on a phone CPU), with
-	// the start screen frozen meanwhile.
-	//
-	// The workers exit when the queue is empty and are joined when the
-	// collection is done: the converter's per-thread memory (glslang pools, the
-	// SPIR-V optimizer) does not stay around.
-	//
-	//==========================================================================
-
-	struct ConversionJob
-	{
-		std::string source;
-		std::string result;
-		bool vertex = false;
-		bool done = false;
-		int uses = 0;		// programs that will ask for this conversion
-	};
-
-	static std::mutex ConvLock;
-	static std::condition_variable ConvDone;
-	static std::deque<std::shared_ptr<ConversionJob>> ConvQueue;
-	static std::unordered_multimap<size_t, std::shared_ptr<ConversionJob>> ConvJobs;
-	static std::vector<std::thread> ConvWorkers;
-	static int ConvRunning = 0;
-
-	static size_t ConvHash(const char *source, bool vertex)
-	{
-		return std::hash<std::string_view>()(std::string_view(source)) * 2 + (vertex ? 1 : 0);
-	}
-
-	// ConvLock held.
-	static std::shared_ptr<ConversionJob> FindConversion(const char *source, bool vertex)
-	{
-		auto range = ConvJobs.equal_range(ConvHash(source, vertex));
-		for (auto it = range.first; it != range.second; ++it)
-		{
-			if (it->second->vertex == vertex && it->second->source == source) return it->second;
-		}
-		return nullptr;
-	}
-
-	// ConvLock held.
-	static void ForgetConversion(const std::shared_ptr<ConversionJob> &job)
-	{
-		auto range = ConvJobs.equal_range(ConvHash(job->source.c_str(), job->vertex));
-		for (auto it = range.first; it != range.second; ++it)
-		{
-			if (it->second == job)
-			{
-				ConvJobs.erase(it);
-				return;
-			}
-		}
-	}
-
-	// ConvLock held on entry and exit, released while converting.
-	static void RunQueuedConversion(std::unique_lock<std::mutex> &lock)
-	{
-		auto job = ConvQueue.front();
-		ConvQueue.pop_front();
-		lock.unlock();
-		std::string result = RunConverter(job->source.c_str(), job->vertex);
-		lock.lock();
-		job->result = std::move(result);
-		job->done = true;
-		ConvDone.notify_all();
-	}
-
-	static void ConversionWorker()
-	{
-		std::unique_lock<std::mutex> lock(ConvLock);
-		while (!ConvQueue.empty()) RunQueuedConversion(lock);
-		ConvRunning--;
-	}
-
-	static int MaxConversionWorkers()
-	{
-		// The render thread converts as well. A conversion of the main shader takes a few tens
-		// of MB while it runs: fewer threads on 32-bit builds.
-		const int cores = (int)std::thread::hardware_concurrency();
-		return clamp(cores - 1, 1, sizeof(void*) < 8 ? 2 : 4);
-	}
-
-	static void QueueShaderConversion(const FString &source, bool isVertexShader)
-	{
-		LoadConverter();
-		std::lock_guard<std::mutex> lock(ConvLock);
-		if (auto job = FindConversion(source.GetChars(), isVertexShader))
-		{
-			job->uses++;	// same source in another program (vertex shaders often are)
-			return;
-		}
-		auto job = std::make_shared<ConversionJob>();
-		job->source = source.GetChars();
-		job->vertex = isVertexShader;
-		job->uses = 1;
-		ConvJobs.emplace(ConvHash(source.GetChars(), isVertexShader), job);
-		ConvQueue.push_back(job);
-		if (ConvRunning < MaxConversionWorkers())
-		{
-			if (ConvRunning == 0)
-			{
-				// the earlier workers have all left their loop
-				for (auto &worker : ConvWorkers) worker.join();
-				ConvWorkers.clear();
-			}
-			ConvWorkers.emplace_back(ConversionWorker);
-			ConvRunning++;
-		}
-	}
-
-	// Joins the workers and drops what no program asked for (sources that came out different).
-	static void FinishShaderConversions()
-	{
-		std::vector<std::thread> workers;
-		{
-			std::lock_guard<std::mutex> lock(ConvLock);
-			ConvQueue.clear();
-			workers.swap(ConvWorkers);
-		}
-		for (auto &worker : workers) worker.join();
-		std::lock_guard<std::mutex> lock(ConvLock);
-		ConvJobs.clear();
-	}
-
-    std::string ConvertShaderToGLES(const char* shaderSource, bool isVertexShader)
-    {
-		LoadConverter();
-		{
-			std::unique_lock<std::mutex> lock(ConvLock);
-			if (auto job = FindConversion(shaderSource, isVertexShader))
-			{
-				// Not started yet: this one first. Then help with the queue instead of waiting idle.
-				auto queued = std::find(ConvQueue.begin(), ConvQueue.end(), job);
-				if (queued != ConvQueue.end() && queued != ConvQueue.begin())
-				{
-					ConvQueue.erase(queued);
-					ConvQueue.push_front(job);
-				}
-				while (!job->done)
-				{
-					if (!ConvQueue.empty()) RunQueuedConversion(lock);
-					else ConvDone.wait(lock);
-				}
-				if (--job->uses > 0) return job->result;
-				std::string result = std::move(job->result);
-				ForgetConversion(job);
-				return result;
-			}
-		}
-		return RunConverter(shaderSource, isVertexShader);
     }
+
+	// A source of this renderer (EsslHeader in front) converted by NG-GL4ES as desktop GLSL 4.10; empty when it
+	// cannot be.
+	static FString ConvertRefusedShader(const FString &esSource, bool isVertexShader)
+	{
+		const FString header = EsslHeader();
+		const size_t headerLength = header.Len();
+		if (strncmp(esSource.GetChars(), header.GetChars(), headerLength) != 0) return FString();
+		FString desktop;
+		desktop.Format("#version %d\n", NGGL4ES_SOURCE_GLSL);
+		desktop << (esSource.GetChars() + headerLength);
+		const std::string converted = ConvertShaderToGLES(desktop.GetChars(), isVertexShader);
+		if (converted == desktop.GetChars()) return FString();
+		return FString(converted.c_str());
+	}
 
 	void UnloadNGGL4ESPTR()
 	{
-		FinishShaderConversions();
 		if (ngGL4ESPTR!= nullptr)
 		{
 			SDL_UnloadObject(ngGL4ESPTR);
@@ -330,7 +175,7 @@ bool IsShaderCacheActive()
 static const char *ProgramCacheNamespace()
 {
 #ifdef ANDROID
-	return gEnableSpirvCross ? "gl-spirv" : "gl-essl";
+	return "gl-essl";	// GLSL ES 3.20, or what NG-GL4ES made of it where the driver refused it (BuildProgram)
 #else
 	return "gl";
 #endif
@@ -346,12 +191,7 @@ static FString ProgramCacheDriver()
 
 static FString ProgramCacheKey(const FString &vertex, const FString &fragment)
 {
-	FString pipeline = GetGitHash();
-#ifdef ANDROID
-	if (gEnableSpirvCross)
-		pipeline.AppendFormat("|ngl4es essl%d from glsl%d", NGGL4ESTargetESSL(), NGGL4ES_SOURCE_GLSL);
-#endif
-	return ProgramBinaryCache::MakeKey(ProgramCacheNamespace(), ProgramCacheDriver().GetChars(), pipeline.GetChars(), vertex, fragment);
+	return ProgramBinaryCache::MakeKey(ProgramCacheNamespace(), ProgramCacheDriver().GetChars(), GetGitHash(), vertex, fragment);
 }
 
 TArray<uint8_t> LoadCachedProgramBinary(const FString &vertex, const FString &fragment, uint32_t &binaryFormat)
@@ -470,6 +310,128 @@ FString ProcessShaderError(const char * shaderError, TArray<FString> &filenames_
 	return err;
 }
 
+//==========================================================================
+//
+// Compiles the two stages and links them into the program. 'error' gets the
+// driver's messages of what failed. No shader stays attached.
+//
+//==========================================================================
+
+static bool CompileAndLink(GLuint program, const FString &vertexSource, const FString &fragmentSource, const char *vertexName, const char *fragmentName, TArray<FString> *filenames_for_error, FString &error)
+{
+	const GLuint shaders[2] = { glCreateShader(GL_VERTEX_SHADER), glCreateShader(GL_FRAGMENT_SHADER) };
+	const FString *sources[2] = { &vertexSource, &fragmentSource };
+	const char *names[2] = { vertexName, fragmentName };
+	static const char *const stages[2] = { "Vertex shader", "Fragment shader" };
+
+	bool compiled = true;
+	for (int i = 0; i < 2; i++)
+	{
+		FGLDebug::LabelObject(GL_SHADER, shaders[i], names[i]);
+		const char *source = sources[i]->GetChars();
+		const int length = (int)sources[i]->Len();
+		glShaderSource(shaders[i], 1, &source, &length);
+		glCompileShader(shaders[i]);
+
+		GLint status = 0;
+		if (glGetShaderiv(shaders[i], GL_COMPILE_STATUS, &status); status == GL_FALSE)
+		{
+			GLint info_log_length = 1;
+			glGetShaderiv(shaders[i], GL_INFO_LOG_LENGTH, &info_log_length);
+			TArray<char> buffer;
+			buffer.Resize(info_log_length + 1);
+			buffer[0] = 0;
+			glGetShaderInfoLog(shaders[i], info_log_length + 1, NULL, buffer.Data());
+			if (*buffer.Data())
+			{
+				TArray<FString> noFiles;
+				error << stages[i] << ":\n" << ProcessShaderError(buffer.Data(), filenames_for_error ? *filenames_for_error : noFiles) << "\n";
+			}
+			compiled = false;
+		}
+	}
+
+	bool linked = false;
+	if (compiled)
+	{
+		glAttachShader(program, shaders[0]);
+		glAttachShader(program, shaders[1]);
+
+		if (glProgramParameteri && IsShaderCacheActive())
+			glProgramParameteri(program, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
+		glLinkProgram(program);
+
+		GLint status = 0;
+		glGetProgramiv(program, GL_LINK_STATUS, &status);
+		linked = status == GL_TRUE;
+		if (!linked)
+		{
+			GLint info_log_length = 1;
+			glGetProgramiv(program, GL_INFO_LOG_LENGTH, &info_log_length);
+			TArray<char> buffer;
+			buffer.Resize(info_log_length + 1);
+			buffer[0] = 0;
+			glGetProgramInfoLog(program, info_log_length + 1, NULL, buffer.Data());
+			if (*buffer.Data()) error << "Linking:\n" << buffer.Data() << "\n";
+		}
+
+		// The linked program keeps all it needs: the shader objects would only hold on to their
+		// source and their compiled form (under ANGLE a copy of the SPIR-V) as long as the program lives.
+		glDetachShader(program, shaders[0]);
+		glDetachShader(program, shaders[1]);
+	}
+	glDeleteShader(shaders[0]);
+	glDeleteShader(shaders[1]);
+	return linked;
+}
+
+//==========================================================================
+//
+// Builds a program of this renderer from its sources. On Android they are
+// GLSL ES 3.20 (EsslHeader) and the driver compiles them as they are: their
+// precision qualifiers reach it, nothing is converted at the start. Only a
+// program it refuses (a mod's desktop GLSL: implicit conversions and the
+// like) is built again from the same text as desktop GLSL converted by
+// NG-GL4ES (GLSL -> SPIR-V -> GLSL ES 3.20), when the launcher allows it
+// (gEnableSpirvCross). Both stages then: a converted stage's interface
+// (locations) need not match one that was left as it was.
+//
+//==========================================================================
+
+bool BuildProgram(GLuint program, const FString &vertexSource, const FString &fragmentSource, const char *vertexName, const char *fragmentName, TArray<FString> *filenames_for_error, FString &error, const char *programName)
+{
+	if (CompileAndLink(program, vertexSource, fragmentSource, vertexName, fragmentName, filenames_for_error, error))
+		return true;
+
+#ifdef ANDROID
+	if (gEnableSpirvCross)
+	{
+		if (!TryLoadShaderConverter())
+		{
+			error << "NG-GL4ES (libng_gl4es.so) is not there to convert it\n";
+			return false;
+		}
+		const FString vertex = ConvertRefusedShader(vertexSource, true);
+		const FString fragment = ConvertRefusedShader(fragmentSource, false);
+		if (vertex.IsEmpty() || fragment.IsEmpty())
+		{
+			error << "NG-GL4ES (SPIRV-Cross) could not convert it either\n";
+			return false;
+		}
+		FString convertedError;
+		if (CompileAndLink(program, vertex, fragment, vertexName, fragmentName, nullptr, convertedError))
+		{
+			Printf("Shader '%s' is not GLSL ES 3.20 the driver takes: built as NG-GL4ES converted it\n", programName);
+			DPrintf(DMSG_NOTIFY, "%s", error.GetChars());
+			error = "";
+			return true;
+		}
+		error << "Converted by NG-GL4ES (SPIRV-Cross):\n" << convertedError;
+	}
+#endif
+	return false;
+}
+
 
 // GPU instancing (hw_batching.h): per-instance attributes and the values handed to the fragment shader.
 static const char *InstancingVertexDecl = R"(
@@ -482,10 +444,10 @@ layout(location = 13) in vec4 aInstLightAttr;
 layout(location = 14) in vec4 aInstDynLight;
 layout(location = 15) in uvec4 aInstColors;
 flat out vec4 vInstLightAttr;
-flat out vec4 vInstDynLight;
-flat out vec4 vInstObjectColor;
-flat out vec4 vInstAddColor;
-flat out vec4 vInstFogColor;
+flat out mediump vec4 vInstDynLight;	// colors: mediump, half the storage between the two phases of a tiler
+flat out mediump vec4 vInstObjectColor;
+flat out mediump vec4 vInstAddColor;
+flat out mediump vec4 vInstFogColor;
 flat out float vInstDesaturation;
 #endif
 )";
@@ -496,10 +458,10 @@ flat out float vInstDesaturation;
 static const char *InstancingFragmentDecl = R"(
 #ifdef INSTANCING
 flat in vec4 vInstLightAttr;
-flat in vec4 vInstDynLight;
-flat in vec4 vInstObjectColor;
-flat in vec4 vInstAddColor;
-flat in vec4 vInstFogColor;
+flat in mediump vec4 vInstDynLight;
+flat in mediump vec4 vInstObjectColor;
+flat in mediump vec4 vInstAddColor;
+flat in mediump vec4 vInstFogColor;
 flat in float vInstDesaturation;
 #define uLightAttr vInstLightAttr
 #define uDynLightColor vInstDynLight
@@ -561,18 +523,19 @@ bool FShader::Load(const char * name, const char * vert_prog_lump, const char * 
 		uniform vec2 uClipSplit;
 		uniform float uAlphaThreshold;
 
-		// colors
-		uniform vec4 uObjectColor;
-		uniform vec4 uObjectColor2;
-		uniform vec4 uDynLightColor;
-		uniform vec4 uLightProbeColor;
-		uniform vec4 uAddColor;
-		uniform vec4 uTextureBlendColor;
-		uniform vec4 uTextureModulateColor;
-		uniform vec4 uTextureAddColor;
-		uniform vec4 uFogColor;
+		// colors: mediump (half floats where the GPU has them), finer than the 8 bits a channel they end up in; the
+		// color math of main.fp runs in it. (uTextureAddColor.a: the blend flags, a small integer, exact.)
+		uniform mediump vec4 uObjectColor;
+		uniform mediump vec4 uObjectColor2;
+		uniform mediump vec4 uDynLightColor;
+		uniform mediump vec4 uLightProbeColor;
+		uniform mediump vec4 uAddColor;
+		uniform mediump vec4 uTextureBlendColor;
+		uniform mediump vec4 uTextureModulateColor;
+		uniform mediump vec4 uTextureAddColor;
+		uniform mediump vec4 uFogColor;
 		uniform vec4 uSunDirection;
-		uniform float uDesaturationFactor;
+		uniform mediump float uDesaturationFactor;
 		uniform float uInterpolationFactor;
 		uniform int uHeavyProbeSampleCount;
 		uniform mat4 uHeavyProbeSampleColors;
@@ -639,21 +602,22 @@ bool FShader::Load(const char * name, const char * vert_prog_lump, const char * 
 		};
 		#endif
 
-		// textures
-		uniform sampler2D tex;
-		uniform sampler2D ShadowMap;
-		uniform sampler2DArray LightMap;
-		uniform sampler2D texture2;
-		uniform sampler2D texture3;
-		uniform sampler2D texture4;
-		uniform sampler2D texture5;
-		uniform sampler2D texture6;
-		uniform sampler2D texture7;
-		uniform sampler2D texture8;
-		uniform sampler2D texture9;
-		uniform sampler2D texture10;
-		uniform sampler2D texture11;
-		uniform sampler2D texture12;
+		// textures: the colors (8 bits a channel, Selaco's lightmaps half floats) are read as mediump; the shadow map
+		// holds squared distances (32 bit floats)
+		uniform mediump sampler2D tex;
+		uniform highp sampler2D ShadowMap;
+		uniform mediump sampler2DArray LightMap;
+		uniform mediump sampler2D texture2;
+		uniform mediump sampler2D texture3;
+		uniform mediump sampler2D texture4;
+		uniform mediump sampler2D texture5;
+		uniform mediump sampler2D texture6;
+		uniform mediump sampler2D texture7;
+		uniform mediump sampler2D texture8;
+		uniform mediump sampler2D texture9;
+		uniform mediump sampler2D texture10;
+		uniform mediump sampler2D texture11;
+		uniform mediump sampler2D texture12;
 
 		// timer data
 		uniform float timer;
@@ -712,26 +676,21 @@ bool FShader::Load(const char * name, const char * vert_prog_lump, const char * 
 	assert(screen->mLights != NULL);
 	assert(screen->mBones != NULL);
 
-#ifdef ANDROID    
-    if (gEnableSpirvCross){
-		pre_placeholder << "#version 410\n";
-	}
-	else {
-		pre_placeholder << "#version 320 es\n";
-		// ES fragment shaders have no default float precision, and the ViewpointUBO block below is the first
-		// thing that needs one: without this Mali rejects every fragment shader
-		// ("S0032: no default precision defined for member 'ProjectionMatrix'").
-		pre_placeholder << "precision highp int;\nprecision highp float;\nprecision highp sampler2D;\nprecision highp sampler2DArray;\nprecision highp samplerCube;\nprecision highp sampler3D;\n";
-	}
+#ifdef ANDROID
+	pre_placeholder << EsslHeader();	// GLSL ES 3.20 (NG-GL4ES only for a program the driver refuses: BuildProgram)
 
 	// the dynamic lights' shadow maps (their texture path, OpenGLFrameBuffer::UpdateShadowMapTextures)
 	pre_placeholder << "#define SUPPORTS_SHADOWMAPS\n";
 
+	// gl_ClipDistance (EXT_clip_cull_distance): written as on desktop GL; without it the clip variant emulates it
+	if (gl.flags & RFL_NO_CLIP_PLANES)
+		pre_placeholder << "#define NO_CLIPDISTANCE_SUPPORT\n";
+
 	bool lightbuffertype = screen->mLights->GetBufferType();
 	if (!lightbuffertype)
-		pre_placeholder.AppendFormat("#define NO_CLIPDISTANCE_SUPPORT\n#define NUM_UBO_LIGHTS %d\n#define NUM_UBO_BONES %d\n", screen->mLights->GetBlockSize(), screen->mBones->GetBlockSize());
+		pre_placeholder.AppendFormat("#define NUM_UBO_LIGHTS %d\n#define NUM_UBO_BONES %d\n", screen->mLights->GetBlockSize(), screen->mBones->GetBlockSize());
 	else
-		pre_placeholder << "#define NO_CLIPDISTANCE_SUPPORT\n#define SHADER_STORAGE_LIGHTS\n#define SHADER_STORAGE_BONES\n";
+		pre_placeholder << "#define SHADER_STORAGE_LIGHTS\n#define SHADER_STORAGE_BONES\n";
 #else    
 	// shadow maps from storage buffers (GL 4.3) or textures (OpenGLFrameBuffer::UpdateShadowMapTextures)
 	if ((gl.flags & RFL_SHADER_STORAGE_BUFFER) && screen->allowSSBO())
@@ -884,21 +843,6 @@ bool FShader::Load(const char * name, const char * vert_prog_lump, const char * 
 		vp_comb.Substitute("gl_ClipDistance", "//");
 	}
 
-#ifdef ANDROID
-	if (sPrefetchOnly)
-	{
-		// Only start converting the sources of a program that is not in the binary cache; the
-		// program is built from the same sources when the collection compiles it.
-		uint32_t cachedFormat = 0;
-		if (!IsShaderCacheActive() || LoadCachedProgramBinary(vp_comb, fp_comb, cachedFormat).Size() == 0)
-		{
-			QueueShaderConversion(vp_comb, true);
-			QueueShaderConversion(fp_comb, false);
-		}
-		return false;
-	}
-#endif
-
 	hShader = glCreateProgram();
 	if (hShader != 0) sLivePrograms++;
 	FGLDebug::LabelObject(GL_PROGRAM, hShader, name);
@@ -930,102 +874,9 @@ bool FShader::Load(const char * name, const char * vert_prog_lump, const char * 
 
 	if (!linked)
 	{
-		hVertProg = glCreateShader(GL_VERTEX_SHADER);
-		hFragProg = glCreateShader(GL_FRAGMENT_SHADER);
-
-		FGLDebug::LabelObject(GL_SHADER, hVertProg, vert_prog_lump);
-		FGLDebug::LabelObject(GL_SHADER, hFragProg, frag_prog_lump);
-#if ANDROID
-        if (gEnableSpirvCross) {
-            const FString spirv_vp_comb = ConvertShaderToGLES(vp_comb.GetChars(), true);
-            const FString spirv_fp_comb = ConvertShaderToGLES(fp_comb.GetChars(), false);
-            const int vp_size = (int)spirv_vp_comb.Len();
-            const int fp_size = (int)spirv_fp_comb.Len();
-            const char *spirv_vp_ptr = spirv_vp_comb.GetChars();
-            const char *spirv_fp_ptr = spirv_fp_comb.GetChars();
-            glShaderSource(hVertProg, 1, &spirv_vp_ptr, &vp_size);
-            glShaderSource(hFragProg, 1, &spirv_fp_ptr, &fp_size);
-        } else {
-#endif
-            int vp_size = (int) vp_comb.Len();
-            int fp_size = (int) fp_comb.Len();
-
-            const char *vp_ptr = vp_comb.GetChars();
-            const char *fp_ptr = fp_comb.GetChars();
-
-            glShaderSource(hVertProg, 1, &vp_ptr, &vp_size);
-            glShaderSource(hFragProg, 1, &fp_ptr, &fp_size);
-#if ANDROID
-        }
-#endif
-		GLint status = 0;
-
-		bool errored = false;
-
-		glCompileShader(hVertProg);
-
-		if (glGetShaderiv(hVertProg, GL_COMPILE_STATUS, &status); status == GL_FALSE)
+		if (!BuildProgram(hShader, vp_comb, fp_comb, vert_prog_lump, frag_prog_lump, &filenames_for_error, error, name))
 		{
-			TArray<char> buffer;
-			GLint info_log_length = 1;
-			glGetShaderiv(hVertProg, GL_INFO_LOG_LENGTH, &info_log_length);
-			buffer.Resize(info_log_length + 1);
-
-			glGetShaderInfoLog(hVertProg, info_log_length + 1, NULL, buffer.Data());
-			if (*buffer.Data())
-			{
-				//error << "Vertex shader:\n" << buffer.Data() << "\n";
-				error << "Vertex shader:\n" << ProcessShaderError(buffer.Data(), filenames_for_error) << "\n";
-			}
-
-			errored = true;
-		}
-
-		glCompileShader(hFragProg);
-
-		if (glGetShaderiv(hFragProg, GL_COMPILE_STATUS, &status); status == GL_FALSE)
-		{
-			TArray<char> buffer;
-			GLint info_log_length = 1;
-			glGetShaderiv(hFragProg, GL_INFO_LOG_LENGTH, &info_log_length);
-			buffer.Resize(info_log_length + 1);
-
-			glGetShaderInfoLog(hFragProg, info_log_length + 1, NULL, buffer.Data());
-			if (*buffer.Data())
-			{
-				error << "Fragment shader:\n" << ProcessShaderError(buffer.Data(), filenames_for_error) << "\n";
-			}
-
-			errored = true;
-		}
-
-		if(errored)
-		{
-			// only print message if there's an error.
-			I_Error("Errors Compiliong Shader '%s':\n%s\n", name, error.GetChars());
-		}
-
-		glAttachShader(hShader, hVertProg);
-		glAttachShader(hShader, hFragProg);
-
-		if (glProgramParameteri && IsShaderCacheActive())
-			glProgramParameteri(hShader, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
-		glLinkProgram(hShader);
-
-		if (glGetProgramiv(hShader, GL_LINK_STATUS, &status); status == GL_FALSE)
-		{
-			TArray<char> buffer;
-			GLint info_log_length = 1;
-			glGetProgramiv(hShader, GL_INFO_LOG_LENGTH, &info_log_length);
-			buffer.Resize(info_log_length + 1);
-
-			glGetProgramInfoLog(hShader, info_log_length + 1, NULL, buffer.Data());
-			if (*buffer.Data())
-			{
-				error << "Linking:\n" << buffer.Data() << "\n";
-			}
-
-			I_Error("Errors Linking Shader '%s':\n%s\n", name, error.GetChars());
+			I_Error("Errors Compiling Shader '%s':\n%s\n", name, error.GetChars());
 		}
 		else if (glProgramBinary && IsShaderCacheActive())
 		{
@@ -1040,15 +891,7 @@ bool FShader::Load(const char * name, const char * vert_prog_lump, const char * 
 				SaveCachedProgramBinary(vp_comb, fp_comb, binary, binaryFormat);
 			}
 		}
-		// The linked program keeps all it needs: the shader objects would only hold on to their
-		// source and their compiled form (under ANGLE a copy of the SPIR-V) as long as the program lives.
-		glDetachShader(hShader, hVertProg);
-		glDetachShader(hShader, hFragProg);
-		glDeleteShader(hVertProg);
-		glDeleteShader(hFragProg);
 	}
-	hVertProg = 0;
-	hFragProg = 0;
 
 	muDesaturation.Init(hShader, "uDesaturationFactor");
 	muFogEnabled.Init(hShader, "uFogEnabled");
@@ -1140,10 +983,6 @@ FShader::~FShader()
 	delete mClipVariant;
 	for (auto variant : mLightBlendVariant) delete variant;
 	glDeleteProgram(hShader);
-	if (hVertProg != 0)
-		glDeleteShader(hVertProg);
-	if (hFragProg != 0)
-		glDeleteShader(hFragProg);
 }
 
 
@@ -1209,6 +1048,7 @@ FShader *FShader::GetInstancedVariant(int variant)
 
 FShader *FShader::GetClipVariant()
 {
+	if (!(gl.flags & RFL_NO_CLIP_PLANES)) return this;	// the hardware clips (EXT_clip_cull_distance): nothing to emulate
 	if (mIsClipVariant) return this;
 	if (mClipVariant) return mClipVariant;
 	if (mClipVariantFailed || !mParamsStored) return this;
@@ -1344,63 +1184,6 @@ int FShaderCollection::ProgramCount() const
 	return count;
 }
 
-#ifdef ANDROID
-bool FShader::sPrefetchOnly = false;
-
-//==========================================================================
-//
-// The same programs as CompileNextShader, with the same sources: Load() in
-// prefetch mode assembles them and queues their conversion.
-//
-//==========================================================================
-
-void FShaderCollection::PrefetchSources()
-{
-	if (!gEnableSpirvCross) return;
-
-	auto prefetch = [this](const char *name, const char *vp, const char *fp, const char *proc, const char *light, const FString &defines, int type)
-	{
-		FShader shader(name);
-		try
-		{
-			shader.Load(name, vp, fp, proc, light, defines.GetChars(), mPassType == GBUFFER_PASS, static_cast<AllShaderIndex>(type));
-		}
-		catch (CRecoverableError &)
-		{
-			// reported when the program itself is compiled
-		}
-	};
-
-	FShader::sPrefetchOnly = true;
-	for (int i = 0; defaultshaders[i].ShaderName != nullptr; i++)
-	{
-		prefetch(defaultshaders[i].ShaderName, "shaders/glsl/main.vp", "shaders/glsl/main.fp", defaultshaders[i].gettexelfunc,
-			defaultshaders[i].lightfunc, MaterialDefines(defaultshaders[i].Defines, true), i);
-	}
-	for (int i = 0; i < SHADER_NoTexture; i++)
-	{
-		prefetch(defaultshaders[i].ShaderName, "shaders/glsl/main.vp", "shaders/glsl/main.fp", defaultshaders[i].gettexelfunc,
-			defaultshaders[i].lightfunc, MaterialDefines(defaultshaders[i].Defines, false), i);
-	}
-	if (gl_customshader)
-	{
-		for (auto &shader : usershaders)
-		{
-			FString name = ExtractFileBase(shader.shader.GetChars());
-			FString defines = defaultshaders[shader.shaderType].Defines + shader.defines;
-			prefetch(name.GetChars(), "shaders/glsl/main.vp", "shaders/glsl/main.fp", shader.shader.GetChars(),
-				defaultshaders[shader.shaderType].lightfunc, MaterialDefines(defines.GetChars(), true), shader.shaderType);
-		}
-	}
-	for (int i = 0; i < MAX_EFFECTS; i++)
-	{
-		prefetch(effectshaders[i].ShaderName, effectshaders[i].vp, effectshaders[i].fp1, effectshaders[i].fp2, effectshaders[i].fp3,
-			FString(effectshaders[i].defines), i + FIRST_EFFECT_SHADER);
-	}
-	FShader::sPrefetchOnly = false;
-}
-#endif
-
 FShader *FShaderCollection::Compile (const char *ShaderName, const char *ShaderPath, const char *LightModePath, const char *shaderdefines, bool usediscard, EPassType passType, AllShaderIndex type)
 {
 	FString defines = MaterialDefines(shaderdefines, usediscard);
@@ -1457,16 +1240,14 @@ bool FShaderManager::CompileNextShader()
 		{
 			mCompilePass = -1;
 #ifdef ANDROID
-			const uint64_t finishNS = I_nsTime();
-			FinishShaderConversions();
 			// the variants earlier runs built on first use come from the binary cache now
 			const uint64_t prewarmNS = I_nsTime();
 			const TArray<FString> recorded = ProgramBinaryCache::RecordedVariants(ProgramCacheNamespace(), ProgramCacheDriver().GetChars());
 			const int prewarmed = mPassShaders[NORMAL_PASS]->PrewarmVariants(recorded);
 			if (g_SelacoMode)
 			{
-				Printf("  shaders: conversions finished %.0f ms, %d variants of earlier runs loaded (%u recorded) %.0f ms\n",
-					(prewarmNS - finishNS) / 1e6, prewarmed, recorded.Size(), (I_nsTime() - prewarmNS) / 1e6);
+				Printf("  shaders: %d variants of earlier runs loaded (%u recorded) %.0f ms\n",
+					prewarmed, recorded.Size(), (I_nsTime() - prewarmNS) / 1e6);
 			}
 			FShader::sStartupDone = true;
 #endif
@@ -1491,9 +1272,6 @@ FShaderCollection *FShaderManager::CompiledCollection(EPassType passType)
 		// SSAO turned on after the startup: the G-buffer pass is built on its first use.
 		Printf("Compiling the %s pass shaders...\n", passType == GBUFFER_PASS ? "G-buffer" : "scene");
 		while (!collection->CompileNextShader()) {}
-#ifdef ANDROID
-		FinishShaderConversions();
-#endif
 		SetActiveShader(nullptr);
 	}
 	return collection;
@@ -1577,9 +1355,6 @@ FShaderCollection::~FShaderCollection()
 bool FShaderCollection::CompileNextShader()
 {
 	if (mCompileState == -1) return true;
-#ifdef ANDROID
-	if (mCompileState == 0 && mCompileIndex == 0) PrefetchSources();
-#endif
 	int i = mCompileIndex;
 	if (mCompileState == 0)
 	{ // regular shaders

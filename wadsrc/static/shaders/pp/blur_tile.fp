@@ -20,13 +20,16 @@
 layout(location=0) in vec2 TexCoord;
 layout(location=0) out vec4 FragColor;
 
+// The colors (Rgb11f bloom levels, the 8 bit scene) are read and summed as mediump: half floats hold them exactly
+// and take half the registers. The texture coordinates stay highp.
+precision mediump sampler2D;
 layout(binding=0) uniform sampler2D SourceTexture;
 
-vec3 BlurRow(vec4 x, float y)
+mediump vec3 BlurRow(vec4 x, float y, mediump float nearWeight, mediump float farWeight)
 {
 	return
-		(texture(SourceTexture, vec2(x.y, y)).rgb + texture(SourceTexture, vec2(x.z, y)).rgb) * NearWeight +
-		(texture(SourceTexture, vec2(x.x, y)).rgb + texture(SourceTexture, vec2(x.w, y)).rgb) * FarWeight;
+		(texture(SourceTexture, vec2(x.y, y)).rgb + texture(SourceTexture, vec2(x.z, y)).rgb) * nearWeight +
+		(texture(SourceTexture, vec2(x.x, y)).rgb + texture(SourceTexture, vec2(x.w, y)).rgb) * farWeight;
 }
 
 void main()
@@ -35,7 +38,9 @@ void main()
 	vec4 taps = vec4(-FarOffset, -NearOffset, NearOffset, FarOffset);
 	vec4 x = TexCoord.x + taps * texel.x;
 	vec4 y = TexCoord.y + taps * texel.y;
+	mediump float nearWeight = NearWeight;
+	mediump float farWeight = FarWeight;
 	FragColor = vec4(
-		(BlurRow(x, y.y) + BlurRow(x, y.z)) * NearWeight +
-		(BlurRow(x, y.x) + BlurRow(x, y.w)) * FarWeight, 1.0);
+		(BlurRow(x, y.y, nearWeight, farWeight) + BlurRow(x, y.z, nearWeight, farWeight)) * nearWeight +
+		(BlurRow(x, y.x, nearWeight, farWeight) + BlurRow(x, y.w, nearWeight, farWeight)) * farWeight, 1.0);
 }

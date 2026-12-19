@@ -101,7 +101,8 @@ vec3 lightContributionPBR(int i, vec3 N, vec3 V, vec3 albedo, vec3 F0, float met
 
 vec3 ProcessMaterialLight(Material material, vec3 ambientLight)
 {
-	vec3 albedo = pow(material.Base.rgb, vec3(2.2)); // sRGB to linear
+	vec3 base = material.Base.rgb;	// highp: pow in half floats loses the darkest levels (x^2.2 underflows)
+	vec3 albedo = pow(base, vec3(2.2)); // sRGB to linear
 	ambientLight = pow(ambientLight, vec3(2.2));
 
 	float metallic = material.Metallic;

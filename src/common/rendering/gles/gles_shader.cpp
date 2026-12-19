@@ -253,10 +253,10 @@ in vec4 aInstLightAttr;
 in vec4 aInstDynLight;
 in highp uvec4 aInstColors;
 flat out vec4 vInstLightAttr;
-flat out vec4 vInstDynLight;
-flat out vec4 vInstObjectColor;
-flat out vec4 vInstAddColor;
-flat out vec4 vInstFogColor;
+flat out mediump vec4 vInstDynLight;	// colors: mediump, half the storage between the two phases of a tiler
+flat out mediump vec4 vInstObjectColor;
+flat out mediump vec4 vInstAddColor;
+flat out mediump vec4 vInstFogColor;
 flat out float vInstDesaturation;
 #endif
 )";
@@ -264,10 +264,10 @@ flat out float vInstDesaturation;
 static const char *InstancingFragmentDecl = R"(
 #ifdef INSTANCING
 flat in vec4 vInstLightAttr;
-flat in vec4 vInstDynLight;
-flat in vec4 vInstObjectColor;
-flat in vec4 vInstAddColor;
-flat in vec4 vInstFogColor;
+flat in mediump vec4 vInstDynLight;
+flat in mediump vec4 vInstObjectColor;
+flat in mediump vec4 vInstAddColor;
+flat in mediump vec4 vInstFogColor;
 flat in float vInstDesaturation;
 #define uLightAttr vInstLightAttr
 #define uDynLightColor vInstDynLight
@@ -354,17 +354,18 @@ bool FShader::Load(const char * name, const char * vert_prog_lump_, const char *
 		uniform vec2 uClipSplit;
 		uniform float uAlphaThreshold;
 
-		// colors
-		uniform vec4 uObjectColor;
-		uniform vec4 uObjectColor2;
-		uniform vec4 uDynLightColor;
-		uniform vec4 uLightProbeColor;
-		uniform vec4 uAddColor;
-		uniform vec4 uTextureBlendColor;
-		uniform vec4 uTextureModulateColor;
-		uniform vec4 uTextureAddColor;
-		uniform vec4 uFogColor;
-		uniform float uDesaturationFactor;
+		// colors: mediump (half floats where the GPU has them), finer than the 8 bits a channel they end up in; the
+		// color math of main.fp runs in it
+		uniform mediump vec4 uObjectColor;
+		uniform mediump vec4 uObjectColor2;
+		uniform mediump vec4 uDynLightColor;
+		uniform mediump vec4 uLightProbeColor;
+		uniform mediump vec4 uAddColor;
+		uniform mediump vec4 uTextureBlendColor;
+		uniform mediump vec4 uTextureModulateColor;
+		uniform mediump vec4 uTextureAddColor;
+		uniform mediump vec4 uFogColor;
+		uniform mediump float uDesaturationFactor;
 		uniform float uInterpolationFactor;
 
 		// Glowing walls stuff
@@ -407,7 +408,13 @@ bool FShader::Load(const char * name, const char * vert_prog_lump_, const char *
 
 		// textures
 		uniform sampler2D tex;
+		// squared distances in a 32 bit float texture: the default sampler precision (lowp) would read them as half
+		// floats, which end at 65504 - every occluder farther away than 256 would let the light through
+		#if defined(GL_FRAGMENT_PRECISION_HIGH) || __VERSION__ >= 300
+		uniform highp sampler2D ShadowMap;
+		#else
 		uniform sampler2D ShadowMap;
+		#endif
 		uniform sampler2D texture2;
 		uniform sampler2D texture3;
 		uniform sampler2D texture4;

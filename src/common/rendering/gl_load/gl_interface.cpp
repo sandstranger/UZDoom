@@ -155,8 +155,17 @@ static void LoadESCapabilities()
 	// buffer light/bone path (no shader storage), sampler bindings assigned from C++.
 	gl.glslversion = 3.31f;
 
-	// GLES 3.2 has no gl_ClipDistance (only EXT_clip_cull_distance); glInvalidateFramebuffer is core.
-	gl.flags |= RFL_NO_CLIP_PLANES | RFL_INVALIDATE_BUFFER;
+	// glInvalidateFramebuffer is core. GLES 3.2 has gl_ClipDistance only with EXT_clip_cull_distance: with it the
+	// clip planes of portals, mirrors and the 3D floors' splits are the hardware's, as on desktop GL (no discard in
+	// the shaders, which costs a tile-based GPU its early depth test and hidden surface removal, and the scene does
+	// not split walls and sprites itself); without it the shaders emulate them (FShader::GetClipVariant).
+	gl.flags |= RFL_INVALIDATE_BUFFER;
+	GLint maxClipDistances = 0;
+	if (CheckExtension("GL_EXT_clip_cull_distance"))
+		glGetIntegerv(GL_MAX_CLIP_DISTANCES, &maxClipDistances);	// GL_MAX_CLIP_DISTANCES_EXT, the same value
+	if (maxClipDistances < 5)	// main.vp writes 5
+		gl.flags |= RFL_NO_CLIP_PLANES;
+	Printf("Clip planes: %s\n", (gl.flags & RFL_NO_CLIP_PLANES) ? "emulated in the shaders (no GL_EXT_clip_cull_distance)" : "GL_EXT_clip_cull_distance");
 	if (CheckExtension("GL_KHR_debug")) gl.flags |= RFL_DEBUG;
 
 	gl.floatlinear = CheckExtension("GL_OES_texture_float_linear");

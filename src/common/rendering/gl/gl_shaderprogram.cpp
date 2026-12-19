@@ -31,14 +31,13 @@
 #include "printf.h"
 #include "cmdlib.h"
 
-#if ANDROID
-#include <atomic>
-extern std::atomic<bool> gEnableSpirvCross;
-#endif
-
 namespace OpenGLRenderer
 {
 
+#ifdef ANDROID
+FString EsslHeader();
+#endif
+bool BuildProgram(GLuint program, const FString &vertexSource, const FString &fragmentSource, const char *vertexName, const char *fragmentName, TArray<FString> *filenames_for_error, FString &error, const char *programName);
 bool IsShaderCacheActive();
 TArray<uint8_t> LoadCachedProgramBinary(const FString &vertex, const FString &fragment, uint32_t &binaryFormat);
 void SaveCachedProgramBinary(const FString &vertex, const FString &fragment, const TArray<uint8_t> &binary, uint32_t binaryFormat);
@@ -46,8 +45,6 @@ void RejectCachedProgramBinary(const FString &vertex, const FString &fragment);
 
 FShaderProgram::FShaderProgram()
 {
-	for (int i = 0; i < NumShaderTypes; i++)
-		mShaders[i] = 0;
 }
 
 //==========================================================================
@@ -60,35 +57,11 @@ FShaderProgram::~FShaderProgram()
 {
 	if (mProgram != 0)
 		glDeleteProgram(mProgram);
-
-	for (int i = 0; i < NumShaderTypes; i++)
-	{
-		if (mShaders[i] != 0)
-			glDeleteShader(mShaders[i]);
-	}
 }
 
 //==========================================================================
 //
-// Creates an OpenGL shader object for the specified type of shader
-//
-//==========================================================================
-
-void FShaderProgram::CreateShader(ShaderType type)
-{
-	GLenum gltype = 0;
-	switch (type)
-	{
-	default:
-	case Vertex: gltype = GL_VERTEX_SHADER; break;
-	case Fragment: gltype = GL_FRAGMENT_SHADER; break;
-	}
-	mShaders[type] = glCreateShader(gltype);
-}
-
-//==========================================================================
-//
-// Compiles a shader and attaches it the program object
+// Keeps the patched source of a shader for Link
 //
 //==========================================================================
 
@@ -107,67 +80,26 @@ void FShaderProgram::Compile(ShaderType type, const char *name, const FString &c
 	mShaderSources[type] = PatchShader(type, code, defines, maxGlslVersion);
 }
 
-void FShaderProgram::CompileShader(ShaderType type)
-{
-	CreateShader(type);
-
-	const auto &handle = mShaders[type];
-
-	FGLDebug::LabelObject(GL_SHADER, handle, mShaderNames[type].GetChars());
-
-	const FString &patchedCode = mShaderSources[type];
-#if ANDROID
-    if (gEnableSpirvCross) {
-        extern std::string ConvertShaderToGLES(const char *shaderSource, bool isVertexShader);
-        const FString spirvCode = ConvertShaderToGLES(patchedCode.GetChars(), type == Vertex);
-        const int spirvLengths[1] = {(int) spirvCode.Len()};
-        const char *spirvSources[1] = {spirvCode.GetChars()};
-        glShaderSource(handle, 1, spirvSources, spirvLengths);
-    } else{
-#endif
-        int lengths[1] = { (int)patchedCode.Len() };
-        const char *sources[1] = { patchedCode.GetChars() };
-        glShaderSource(handle, 1, sources, lengths);
-#if ANDROID
-    }
-#endif
-
-	glCompileShader(handle);
-
-	GLint status = 0;
-	glGetShaderiv(handle, GL_COMPILE_STATUS, &status);
-	if (status == GL_FALSE)
-	{
-		I_FatalError("Compile Shader '%s':\n%s\n", mShaderNames[type].GetChars(), GetShaderInfoLog(handle).GetChars());
-	}
-	else
-	{
-		if (mProgram == 0)
-			mProgram = glCreateProgram();
-		glAttachShader(mProgram, handle);
-	}
-}
-
 //==========================================================================
 //
-// Links a program with the compiled shaders
+// Builds the program from the shaders' sources (or the binary cache)
 //
 //==========================================================================
 
 void FShaderProgram::Link(const char *name)
 {
-	FGLDebug::LabelObject(GL_PROGRAM, mProgram, name);
-
 	uint32_t binaryFormat = 0;
 	TArray<uint8_t> binary;
 	if (IsShaderCacheActive())
 		binary = LoadCachedProgramBinary(mShaderSources[Vertex], mShaderSources[Fragment], binaryFormat);
 
+	if (mProgram == 0)
+		mProgram = glCreateProgram();
+	FGLDebug::LabelObject(GL_PROGRAM, mProgram, name);
+
 	bool loadedFromBinary = false;
 	if (binary.Size() > 0 && glProgramBinary)
 	{
-		if (mProgram == 0)
-			mProgram = glCreateProgram();
 		glProgramBinary(mProgram, binaryFormat, binary.Data(), binary.Size());
 		GLint status = 0;
 		glGetProgramiv(mProgram, GL_LINK_STATUS, &status);
@@ -178,18 +110,10 @@ void FShaderProgram::Link(const char *name)
 
 	if (!loadedFromBinary)
 	{
-		CompileShader(Vertex);
-		CompileShader(Fragment);
-
-		if (glProgramParameteri && IsShaderCacheActive())
-			glProgramParameteri(mProgram, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
-		glLinkProgram(mProgram);
-
-		GLint status = 0;
-		glGetProgramiv(mProgram, GL_LINK_STATUS, &status);
-		if (status == GL_FALSE)
+		FString error;
+		if (!BuildProgram(mProgram, mShaderSources[Vertex], mShaderSources[Fragment], mShaderNames[Vertex].GetChars(), mShaderNames[Fragment].GetChars(), nullptr, error, name))
 		{
-			I_FatalError("Link Shader '%s':\n%s\n", name, GetProgramInfoLog(mProgram).GetChars());
+			I_FatalError("Shader '%s':\n%s\n", name, error.GetChars());
 		}
 		else if (glProgramBinary && IsShaderCacheActive())
 		{
@@ -203,15 +127,6 @@ void FShaderProgram::Link(const char *name)
 				binary.Resize(binaryLength > 0 ? binaryLength : 0);
 				SaveCachedProgramBinary(mShaderSources[Vertex], mShaderSources[Fragment], binary, binaryFormat);
 			}
-		}
-		// The linked program keeps all it needs: the shader objects would only hold on to their
-		// source and their compiled form (under ANGLE a copy of the SPIR-V) as long as the program lives.
-		for (auto &handle : mShaders)
-		{
-			if (handle == 0) continue;
-			glDetachShader(mProgram, handle);
-			glDeleteShader(handle);
-			handle = 0;
 		}
 	}
 
@@ -261,36 +176,6 @@ void FShaderProgram::Bind()
 
 //==========================================================================
 //
-// Returns the shader info log (warnings and compile errors)
-//
-//==========================================================================
-
-FString FShaderProgram::GetShaderInfoLog(GLuint handle)
-{
-	static char buffer[10000];
-	GLsizei length = 0;
-	buffer[0] = 0;
-	glGetShaderInfoLog(handle, 10000, &length, buffer);
-	return FString(buffer);
-}
-
-//==========================================================================
-//
-// Returns the program info log (warnings and compile errors)
-//
-//==========================================================================
-
-FString FShaderProgram::GetProgramInfoLog(GLuint handle)
-{
-	static char buffer[10000];
-	GLsizei length = 0;
-	buffer[0] = 0;
-	glGetProgramInfoLog(handle, 10000, &length, buffer);
-	return FString(buffer);
-}
-
-//==========================================================================
-//
 // Patches a shader to be compatible with the version of OpenGL in use
 //
 //==========================================================================
@@ -304,13 +189,9 @@ FString FShaderProgram::PatchShader(ShaderType type, const FString &code, const 
 
 	int shaderVersion = min((int)round(gl.glslversion * 10) * 10, maxGlslVersion);
 #ifdef ANDROID
-	// Both conversions end in GLSL ES 3.20, which has textureGather and the rest of GLSL ES 3.10
-	// (exposureaverage.fp takes its textureGather branch on the SPIR-V path, __VERSION__ 410).
-	if (gEnableSpirvCross) {
-		patchedCode.AppendFormat("#version 410\n#define NO_CLIPDISTANCE_SUPPORT\n");
-	} else{
-		patchedCode.AppendFormat("#version 320 es\n#define NO_CLIPDISTANCE_SUPPORT\n");
-	}
+	// GLSL ES 3.20 with highp defaults, compiled as it is; NG-GL4ES converts it as desktop GLSL only when the driver
+	// refuses it (BuildProgram). Both have textureGather (exposureaverage.fp).
+	patchedCode << EsslHeader() << "#define NO_CLIPDISTANCE_SUPPORT\n";
 #else
 	patchedCode.AppendFormat("#version %d\n", shaderVersion);
 #endif
@@ -319,16 +200,6 @@ FString FShaderProgram::PatchShader(ShaderType type, const FString &code, const 
 	//
 	// #extension GL_ARB_uniform_buffer_object : require
 	// #extension GL_ARB_shader_storage_buffer_object : require
-
-#ifdef ANDROID // Actually this is needed before the defines
-if (!gEnableSpirvCross) {
-	patchedCode << "precision highp int;\n";
-	patchedCode << "precision highp float;\n";
-	patchedCode << "precision highp sampler2D;\n";
-	patchedCode << "precision highp sampler2DArray;\n";
-	patchedCode << "precision highp samplerCube;\n";
-}
-#endif
 
 	if (defines)
 		patchedCode << defines;

@@ -348,13 +348,17 @@ namespace ShaderInputsOutputs
 		{ShaderPosition::VInput, {UniformType::Vec4, "", "aBoneWeight"}, 0, 0}, // 0, Simple},
 		{ShaderPosition::VInput, {UniformType::UVec4, "", "aBoneSelector"}, 0, 0}, // 0, Simple},
 		//vertex shader outputs/frag shader inputs
+		// A tile-based GPU stores every vertex output between its two phases: colors and the eye normal (only for the
+		// G-buffer's 10 bit normals) are mediump, half the storage; the fragment shaders read only gradientdist.z,
+		// a factor 0..1. Texture coordinates, positions, distances and the world normal (the shadow map's plane
+		// projections) keep highp.
 		{ShaderPosition::VOutput, {UniformType::Vec4, "", "vTexCoord"}, 0, 0},
-		{ShaderPosition::VOutput, {UniformType::Vec4, "", "vColor"}, 0, 0},
+		{ShaderPosition::VOutput, {UniformType::Vec4, "mediump", "vColor"}, 0, 0},
 		{ShaderPosition::VOutput, {UniformType::Vec4, "", "pixelpos"}, 0, Simple},
 		{ShaderPosition::VOutput, {UniformType::Vec3, "", "glowdist"}, 0, Simple},
-		{ShaderPosition::VOutput, {UniformType::Vec3, "", "gradientdist"}, 0, Simple},
+		{ShaderPosition::VOutput, {UniformType::Vec3, "mediump", "gradientdist"}, 0, Simple},
 		{ShaderPosition::VOutput, {UniformType::Vec4, "", "vWorldNormal"}, 0, Simple},
-		{ShaderPosition::VOutput, {UniformType::Vec4, "", "vEyeNormal"}, 0, Simple},
+		{ShaderPosition::VOutput, {UniformType::Vec4, "mediump", "vEyeNormal"}, 0, Simple},
 		// clip distances emulated in the shaders (OpenGL ES: only in the clip emulation variant)
 		{ShaderPosition::VOutput, {UniformType::Vec4, "", "ClipDistanceA"}, 0, HasClipDistance},
 		{ShaderPosition::VOutput, {UniformType::Vec4, "", "ClipDistanceB"}, 0, HasClipDistance},

@@ -97,6 +97,15 @@ void FGLRenderState::Reset()
 //
 //==========================================================================
 
+bool FGLRenderState::ClipEmulationActive() const
+{
+#ifdef ANDROID
+	return (gl.flags & RFL_NO_CLIP_PLANES) && (mClipPlane0 || mSplitEnabled || mClipSplit[0] > -1000000.f || mClipSplit[1] < 1000000.f);
+#else
+	return false;
+#endif
+}
+
 bool FGLRenderState::ApplyShader()
 {
 	static const float nulvec[] = { 0.f, 0.f, 0.f, 0.f };

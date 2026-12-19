@@ -15,7 +15,8 @@
 **
 */
 
-vec3 lightContribution(int i, vec3 normal)
+// The color math in mediump (half floats): the light's position and reach (lightReach) stay highp
+mediump vec3 lightContribution(int i, mediump vec3 normal)
 {
 #ifdef SHADER_LITE
 	vec4 lightpos = lights[i];
@@ -48,32 +49,35 @@ vec3 lightContribution(int i, vec3 normal)
 
 #else
 
-	vec3 lightdir;
-	float attenuation = lightReach(i, lightdir);
+	mediump vec3 lightdir;
+	mediump float attenuation = lightReach(i, lightdir);
 	if (attenuation <= 0.0)
 		return vec3(0.0); // Early out lights touching surface but not this fragment
 
-	float dotprod = dot(normal, lightdir);
+	mediump float dotprod = dot(normal, lightdir);
 	if (dotprod < -0.0001) return vec3(0.0);	// light hits from the backside. This can happen with full sector light lists and must be rejected for all cases. Note that this can cause precision issues.
 
-	vec4 lightcolor = lights[i+1];
+	vec4 lightcolor = lights[i+1];	// .a: the shadow map row and the attenuation flag, highp
 	if (lightcolor.a < 0.0) // Sign bit is the attenuated light flag
 		attenuation *= clamp(dotprod, 0.0, 1.0);
 
 	if (attenuation <= 0.0) // Skip shadow map test if possible
 		return vec3(0.0);
 
-	return lightcolor.rgb * (attenuation * shadowAttenuation(lights[i], lightcolor.a));
+	mediump vec3 color = lightcolor.rgb;
+	mediump float shadow = shadowAttenuation(lights[i], lightcolor.a);
+	return color * (attenuation * shadow);
 
 #endif
 }
 
 vec3 ProcessMaterialLight(Material material, vec3 color)
 {
-	vec4 lightProbeColor = uLightProbeColor;
+	mediump vec4 lightProbeColor = uLightProbeColor;
 
-	vec4 dynlight = uDynLightColor + lightProbeColor;
-	vec3 normal = material.Normal;
+	mediump vec4 dynlight = uDynLightColor + lightProbeColor;
+	mediump vec3 normal = material.Normal;
+	mediump vec3 ambient = color;
 
 	//
 	// apply heavy probes
@@ -82,12 +86,12 @@ vec3 ProcessMaterialLight(Material material, vec3 color)
 	{
 		for (int i = 0; i < uHeavyProbeSampleCount; i++)
 		{
-			float dotProd = max(dot(normal, -uHeavyProbeSampleDirs[i].xyz), 0.0);
+			mediump float dotProd = max(dot(normal, -uHeavyProbeSampleDirs[i].xyz), 0.0);
 			dynlight.rgb += dotProd * uHeavyProbeSampleColors[i].rgb;
 		}
 	}
 
-	vec4 addlight = vec4(0.0);
+	mediump vec4 addlight = vec4(0.0);
 	bool additive = false;
 	if (uLightIndex >= 0)
 	{
@@ -100,7 +104,7 @@ vec3 ProcessMaterialLight(Material material, vec3 color)
 			FOR_LIGHTS_OF_CELL(lightRange.x, lightRange.w)
 			{
 				int i = LIGHT_OF_CELL(lightRange.x);
-				vec3 light = lightContribution(i, normal);
+				mediump vec3 light = lightContribution(i, normal);
 				if (i < lightRange.y) dynlight.rgb += light;
 				else if (i < lightRange.z) dynlight.rgb -= light;
 				else addlight.rgb += light;
@@ -128,24 +132,24 @@ vec3 ProcessMaterialLight(Material material, vec3 color)
 		}
 	}
 
-	vec3 frag;
+	mediump vec3 frag;
 
 	// The level's light blend mode (MAPINFO lightblendmode) is compiled in (a shader variant, see
 	// FShader::GetLightBlendVariant) instead of a branch on uLightBlendMode: the default costs nothing.
 #ifdef LIGHT_BLEND_MODE
 #if LIGHT_BLEND_MODE == 1
 	{	// COLOR_CORRECT_CLAMPING
-		vec3 lightcolor = color + desaturate(dynlight).rgb;
+		mediump vec3 lightcolor = ambient + desaturate(dynlight).rgb;
 		frag = material.Base.rgb * ((lightcolor / max(max(max(lightcolor.r, lightcolor.g), lightcolor.b), 1.4) * 1.4));
 	}
 #else
 	{	// UNCLAMPED
-		frag = material.Base.rgb * (color + desaturate(dynlight).rgb);
+		frag = material.Base.rgb * (ambient + desaturate(dynlight).rgb);
 	}
 #endif
 #else
 	{
-		frag = material.Base.rgb * clamp(color + desaturate(dynlight).rgb, 0.0, 1.4);
+		frag = material.Base.rgb * clamp(ambient + desaturate(dynlight).rgb, 0.0, 1.4);
 	}
 #endif
 
