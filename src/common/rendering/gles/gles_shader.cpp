@@ -154,6 +154,36 @@ namespace OpenGLRenderer
 namespace OpenGLESRenderer
 {
 
+// The converted fragment shader's inputs without the locations the converter gave them: the vertex shader is not
+// converted, its outputs have none, and a stage interface matches by location only when both sides have them
+// (otherwise "fragment shader input ... with explicit location has no matching output"). By name then.
+static std::string StripInputLocations(const std::string &source)
+{
+	std::string out;
+	out.reserve(source.size());
+	size_t pos = 0;
+	while (pos < source.size())
+	{
+		size_t end = source.find('\n', pos);
+		if (end == std::string::npos) end = source.size(); else end++;
+		std::string line = source.substr(pos, end - pos);
+		pos = end;
+		if (line.compare(0, 16, "layout(location ") == 0)
+		{
+			const size_t close = line.find(") ");
+			const bool onlyLocation = close != std::string::npos && line.find(',') > close;
+			if (onlyLocation)
+			{
+				const std::string rest = line.substr(close + 2);
+				if (rest.compare(0, 3, "in ") == 0 || rest.compare(0, 8, "flat in ") == 0 || rest.compare(0, 12, "centroid in ") == 0)
+					line = rest;
+			}
+		}
+		out += line;
+	}
+	return out;
+}
+
 // Mods' material shaders the driver refuses go through NG-GL4ES when it can be loaded (checked once)
 static bool UseMaterialShaderConverter()
 {
@@ -692,12 +722,17 @@ bool FShader::Load(const char * name, const char * vert_prog_lump_, const char *
 		// as the GL renderer builds all of its shaders. The vertex shader is the built-in one.
 		if (!linked && mUserShader && UseMaterialShaderConverter())
 		{
-			const std::string converted = OpenGLRenderer::ConvertShaderToGLES(fp_comb.GetChars(), false);
+			std::string converted = OpenGLRenderer::ConvertShaderToGLES(fp_comb.GetChars(), false);
 			if (converted != fp_comb.GetChars())
 			{
-				// SPIRV-Cross declares the samplers highp. A uniform in both stages must have the same
-				// precision, and the vertex shader's default for samplers is lowp (it only declares them).
+				converted = StripInputLocations(converted);
+				// SPIRV-Cross declares the samplers and the uniforms highp (the converter's default precision). A
+				// uniform in both stages must have the same precision: the vertex shader's default for samplers is
+				// lowp (it only declares them), and its colors and the lightmap array are mediump. (The vertex shader
+				// is not converted: its attributes are bound by name, the converter would give them locations.)
 				FString vp_highpSamplers = vp_comb;
+				vp_highpSamplers.Substitute("uniform mediump ", "uniform highp ");
+				vp_highpSamplers.Substitute("precision mediump sampler", "precision highp sampler");
 				const ptrdiff_t versionEnd = vp_highpSamplers.IndexOf('\n');
 				vp_highpSamplers.Insert((size_t)(versionEnd + 1), "precision highp sampler2D;\n");
 
@@ -1066,6 +1101,32 @@ bool FShader::Bind(ShaderFlavourData& flavour)
 //
 //==========================================================================
 
+//==========================================================================
+//
+// Mods' material shaders (GLDEFS) not in the list yet: GLES 3.2 mode only (gl_customshader is off otherwise,
+// see gles_system.cpp). The indices from FIRST_USER_SHADER on are theirs, as with GL. Only configured here:
+// a shader's variants are compiled when they are first drawn with.
+//
+//==========================================================================
+
+void FShaderCollection::AddUserShaders()
+{
+	if (!(gles.essl320 && gl_customshader) || mMaterialShaders.Size() < FIRST_USER_SHADER) return;
+	for (unsigned i = mMaterialShaders.Size() - FIRST_USER_SHADER; i < usershaders.Size(); i++)
+	{
+		const int shaderType = usershaders[i].shaderType;
+		FString name = ExtractFileBase(usershaders[i].shader.GetChars());
+		// USER_SHADER: main.vp/main.fp keep every vertex output (custom code may read any of them)
+		// and main.fp has the interface of the GL renderer's main.fp that mods' shaders use.
+		FString defines = FString("#define USER_SHADER\n") + defaultshaders[shaderType].Defines + usershaders[i].defines;
+		FShader *shc = Compile(name.GetChars(), usershaders[i].shader.GetChars(), defaultshaders[shaderType].lightfunc, defines.GetChars(), true, mPassType);
+		shc->mUserShader = true;
+		shc->mFallbackFragProg2 = defaultshaders[shaderType].gettexelfunc;
+		shc->mFallbackDefines = defaultshaders[shaderType].Defines;
+		mMaterialShaders.Push(shc);
+	}
+}
+
 FShader *FShaderCollection::Compile (const char *ShaderName, const char *ShaderPath, const char *LightModePath, const char *shaderdefines, bool usediscard, EPassType passType)
 {
 	FString defines;
@@ -1157,6 +1218,7 @@ FShader *FShaderManager::Get(unsigned int eff, bool alphateston, EPassType passT
 
 FShaderCollection::FShaderCollection(EPassType passType)
 {
+	mPassType = passType;
 	CompileShaders(passType);
 }
 
@@ -1197,24 +1259,7 @@ void FShaderCollection::CompileShaders(EPassType passType)
 		}
 	}
 
-	// Mods' material shaders (GLDEFS): GLES 3.2 mode only (gl_customshader is off otherwise, see
-	// gles_system.cpp). The indices from FIRST_USER_SHADER on are theirs, as with GL.
-	if (gles.essl320 && gl_customshader)
-	{
-		for(unsigned i = 0; i < usershaders.Size(); i++)
-		{
-			const int shaderType = usershaders[i].shaderType;
-			FString name = ExtractFileBase(usershaders[i].shader.GetChars());
-			// USER_SHADER: main.vp/main.fp keep every vertex output (custom code may read any of them)
-			// and main.fp has the interface of the GL renderer's main.fp that mods' shaders use.
-			FString defines = FString("#define USER_SHADER\n") + defaultshaders[shaderType].Defines + usershaders[i].defines;
-			FShader *shc = Compile(name.GetChars(), usershaders[i].shader.GetChars(), defaultshaders[shaderType].lightfunc, defines.GetChars(), true, passType);
-			shc->mUserShader = true;
-			shc->mFallbackFragProg2 = defaultshaders[shaderType].gettexelfunc;
-			shc->mFallbackDefines = defaultshaders[shaderType].Defines;
-			mMaterialShaders.Push(shc);
-		}
-	}
+	AddUserShaders();	// (none yet at the start: GLDEFS is read later, Get adds them on first use)
 
 	for(int i=0;i<MAX_EFFECTS;i++)
 	{

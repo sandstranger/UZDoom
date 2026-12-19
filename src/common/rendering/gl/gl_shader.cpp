@@ -949,6 +949,10 @@ bool FShader::Load(const char * name, const char * vert_prog_lump, const char * 
 
 	glUseProgram(hShader);
 
+	// the texture's unit too: a program NG-GL4ES built (BuildProgram) may carry the converter's own sampler bindings
+	tempindex = glGetUniformLocation(hShader, "tex");
+	if (tempindex != -1) glUniform1i(tempindex, 0);
+
 	// set up other texture units (if needed by the shader)
 	for (int i = 2; i<16; i++)
 	{

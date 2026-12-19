@@ -505,9 +505,11 @@ class FShaderCollection
 	TArray<FShader*> mMaterialShaders;
 	TArray<FShader*> mMaterialShadersNAT;
 	FShader *mEffectShaders[MAX_EFFECTS];
+	EPassType mPassType;
 
 	void Clean();
 	void CompileShaders(EPassType passType);
+	void AddUserShaders();
 
 public:
 	FShaderCollection(EPassType passType);
@@ -524,6 +526,8 @@ public:
 		{
 			return mMaterialShadersNAT[eff];	// Non-alphatest shaders are only created for default, warp1+2 and brightmap. The rest won't get used anyway
 		}
+		// Mods' material shaders: GLDEFS is read after this renderer has started, they join on their first use
+		if (eff >= mMaterialShaders.Size()) AddUserShaders();
 		if (eff < mMaterialShaders.Size())
 		{
 			return mMaterialShaders[eff];
