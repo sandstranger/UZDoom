@@ -39,6 +39,7 @@ VkPPTexture::VkPPTexture(VulkanRenderDevice* fb, PPTexture *texture) : fb(fb)
 	case PixelFormat::Rgba16_snorm: format = VK_FORMAT_R16G16B16A16_SNORM; pixelsize = 8; break;
 	case PixelFormat::Rgb11f: format = VK_FORMAT_B10G11R11_UFLOAT_PACK32; pixelsize = 4; break;
 	case PixelFormat::R16f: format = VK_FORMAT_R16_SFLOAT; pixelsize = 2; break;
+	case PixelFormat::R8: format = VK_FORMAT_R8_UNORM; pixelsize = 1; break;
 	}
 
 	ImageBuilder imgbuilder;

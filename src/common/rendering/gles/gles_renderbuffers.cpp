@@ -1217,6 +1217,7 @@ static bool UseMSRTT()
 			case PixelFormat::Rgba16_snorm: glformat = GL_RGBA16_SNORM; break;
 			case PixelFormat::Rgb11f: glformat = GL_R11F_G11F_B10F; break;
 			case PixelFormat::R16f: glformat = GL_R16F; break;
+			case PixelFormat::R8: glformat = GL_R8; break;
 			}
 
 			backend->Tex = buffers->CreatePPTexture(glformat, texture->Width, texture->Height, texture->Data.get());

@@ -1279,6 +1279,7 @@ PPGLTextureBackend *GLPPRenderState::GetGLTexture(PPTexture *texture)
 		case PixelFormat::Rgba16_snorm: glformat = GL_RGBA16_SNORM; break;
 		case PixelFormat::Rgb11f: glformat = GL_R11F_G11F_B10F; break;
 		case PixelFormat::R16f: glformat = GL_R16F; break;
+		case PixelFormat::R8: glformat = GL_R8; break;
 		}
 
 		if (texture->Data)

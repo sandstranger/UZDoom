@@ -29,6 +29,8 @@ layout(binding=1) uniform sampler2D SceneFogTexture;
 #ifdef COMPOSE
 layout(binding=2) uniform sampler2D SceneColorTexture;
 layout(binding=3) uniform sampler2D SceneDepthTexture;
+#else
+layout(binding=2) uniform sampler2D LinearDepthTexture;	// for the depth debug view (the occlusion is R8 alone)
 #endif
 
 void main()
@@ -62,7 +64,7 @@ void main()
 	else if (DebugMode < 3)
 		FragColor = vec4(attenutation, attenutation, attenutation, 1.0);
 	else if (DebugMode == 3)
-		FragColor = vec4(ssao.yyy / 1000.0, 1.0);
+		FragColor = vec4(vec3(texture(LinearDepthTexture, TexCoord).x / 1000.0), 1.0);
 	else
 		FragColor = vec4(ssao.xyz, 1.0);
 #endif

@@ -752,8 +752,11 @@ void PPCameraExposure::RenderTiles(PPRenderState *renderstate, int sceneWidth, i
 
 void PPCameraExposure::UpdateTextures(int width, int height)
 {
-	int firstwidth = max(width / 2, 1);
-	int firstheight = max(height / 2, 1);
+	// the first level a quarter of the scene a side (it was half): the extract's one filtered tap a texel reads a 2 x 2
+	// quad of each 4 x 4 block, a quarter of the pixels, for a value that is an average of the whole scene adapted over
+	// frames; the levels after it halve as before. (The tile path, RenderTiles, starts at an eighth.)
+	int firstwidth = max(width / 4, 1);
+	int firstheight = max(height / 4, 1);
 
 	if (ExposureLevels.size() > 0 && ExposureLevels[0].Viewport.width == firstwidth && ExposureLevels[0].Viewport.height == firstheight)
 	{
@@ -765,8 +768,8 @@ void PPCameraExposure::UpdateTextures(int width, int height)
 	int i = 0;
 	do
 	{
-		width = max(width / 2, 1);
-		height = max(height / 2, 1);
+		width = max(width / (i == 0 ? 4 : 2), 1);
+		height = max(height / (i == 0 ? 4 : 2), 1);
 
 		PPExposureLevel blevel;
 		blevel.Viewport.left = 0;
@@ -774,7 +777,7 @@ void PPCameraExposure::UpdateTextures(int width, int height)
 		blevel.Viewport.width = width;
 		blevel.Viewport.height = height;
 		// The brightest channel of the scene, averaged down to one pixel: half floats hold it with
-		// precision to spare at half the bytes (the first level is a quarter of the screen). The 1x1
+		// precision to spare at half the bytes (the first level is a sixteenth of the screen). The 1x1
 		// CameraTexture the adaptation blends into over time stays R32f.
 		blevel.Texture = { blevel.Viewport.width, blevel.Viewport.height, PixelFormat::R16f };
 		ExposureLevels.push_back(std::move(blevel));
@@ -982,12 +985,17 @@ void PPAmbientOcclusion::UpdateTextures(int width, int height)
 	if ((width <= 0 || height <= 0) || (width == LastWidth && height == LastHeight))
 		return;
 
-	AmbientWidth = (width + 1) / 2;
-	AmbientHeight = (height + 1) / 2;
+	// a quarter of the scene a side (it was half): the occlusion is soft and blurred along the depth, and every pass
+	// takes its size from these (InvFullResolution, RadiusToScreen, the blur's texel offsets, the combine's filtered
+	// read): a sixteenth of the scene's pixels for the linear depth, the occlusion and the two blurs instead of a quarter
+	AmbientWidth = (width + 3) / 4;
+	AmbientHeight = (height + 3) / 4;
 
 	LinearDepthTexture = { AmbientWidth, AmbientHeight, PixelFormat::R32f };
-	Ambient0 = { AmbientWidth, AmbientHeight, PixelFormat::Rg16f };
-	Ambient1 = { AmbientWidth, AmbientHeight, PixelFormat::Rg16f };
+	// the occlusion alone (R8, a quarter of the bytes of the Rg16f that also carried a half float copy of the linear
+	// depth): the blurs read that depth from LinearDepthTexture itself, the same texel at its full precision
+	Ambient0 = { AmbientWidth, AmbientHeight, PixelFormat::R8 };
+	Ambient1 = { AmbientWidth, AmbientHeight, PixelFormat::R8 };
 
 	LastWidth = width;
 	LastHeight = height;
@@ -1094,6 +1102,7 @@ void PPAmbientOcclusion::Render(PPRenderState *renderstate, float m5, int sceneW
 		renderstate->Uniforms.Set(blurUniforms);
 		renderstate->Viewport = ambientViewport;
 		renderstate->SetInputTexture(0, &Ambient0);
+		renderstate->SetInputTexture(1, &LinearDepthTexture);
 		renderstate->SetOutputTexture(&Ambient1);
 		renderstate->SetNoBlend();
 		renderstate->Draw();
@@ -1103,6 +1112,7 @@ void PPAmbientOcclusion::Render(PPRenderState *renderstate, float m5, int sceneW
 		renderstate->Uniforms.Set(blurUniforms);
 		renderstate->Viewport = ambientViewport;
 		renderstate->SetInputTexture(0, &Ambient1);
+		renderstate->SetInputTexture(1, &LinearDepthTexture);
 		renderstate->SetOutputTexture(&Ambient0);
 		renderstate->SetNoBlend();
 		renderstate->Draw();
@@ -1131,6 +1141,7 @@ void PPAmbientOcclusion::Render(PPRenderState *renderstate, float m5, int sceneW
 		renderstate->PopGroup();
 		return;
 	}
+	renderstate->SetInputTexture(2, &LinearDepthTexture);	// gl_ssao_debug 3's depth view
 	renderstate->SetOutputSceneColor();
 	if (gl_ssao_debug != 0)
 		renderstate->SetNoBlend();

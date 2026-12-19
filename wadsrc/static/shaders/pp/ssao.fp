@@ -135,5 +135,6 @@ void main()
 	vec3 viewNormal = FetchNormal(TexCoord);
 	float occlusion = viewNormal != vec3(0.0) ? ComputeAO(viewPosition, viewNormal) * AOStrength + (1.0 - AOStrength) : 1.0;
 
-	FragColor = vec4(occlusion, viewPosition.z, 0.0, 1.0);
+	// the occlusion alone: its target is R8, the blur reads the depth from the linear depth texture
+	FragColor = vec4(occlusion, 0.0, 0.0, 1.0);
 }

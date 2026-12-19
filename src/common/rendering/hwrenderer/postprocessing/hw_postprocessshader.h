@@ -33,7 +33,8 @@ enum class PixelFormat
 	Rg16f,
 	Rgba16_snorm,
 	Rgb11f,	// packed float RGB, no alpha: half the memory traffic of Rgba16f (renderers fall back to it)
-	R16f
+	R16f,
+	R8		// one 8-bit normalized channel: the SSAO's occlusion
 };
 
 enum class PostProcessUniformType
