@@ -38,6 +38,9 @@
 #include <random>
 #include "hw_batching.h"
 #include "engineerrors.h"
+#ifdef ANDROID
+#include "AngleShaderCache.h"	// angle_msrtss_native
+#endif
 
 EXTERN_CVAR(Int, gl_debug_level)
 CVAR(Int, gl_multisample, 1, CVAR_ARCHIVE|CVAR_GLOBALCONFIG);
@@ -77,10 +80,19 @@ FGLRenderBuffers::FGLRenderBuffers()
 // copies a frame - very slow even on a Snapdragon 8 Elite, while the native GLES driver resolves on chip.
 // Multisampled renderbuffers resolved by a blit are what ANGLE turns into a render pass resolve attachment,
 // so they are used there instead (gl_msaa_angle_rtt 1: its render-to-texture all the same).
+// Where ANGLE runs it on the driver's VK_EXT_multisampled_render_to_single_sampled (angle_msrtss_native: Mali's newer
+// drivers, the only way ANGLE offers it on ARM; Adreno, where AndroidGraphicsLayer forces it) the samples stay in tile
+// memory as on a native driver and a resumed pass reloads the single-sampled texture: render-to-texture there.
 static bool UseMSRTT()
 {
 	if (gl.esversion == 0 || !gl.msrtt) return false;
-	if (gl.angle && gl.msaaMaxSamples >= 2 && !gl_msaa_angle_rtt) return false;
+	if (gl.angle && gl.msaaMaxSamples >= 2 && !gl_msaa_angle_rtt)
+	{
+#ifdef ANDROID
+		if (angle_msrtss_native()) return true;
+#endif
+		return false;
+	}
 	return true;
 }
 
@@ -95,6 +107,7 @@ int FGLRenderBuffers::MultisampleLimit()
 const char *FGLRenderBuffers::MultisamplePath()
 {
 	if (gl.esversion == 0) return "multisampled render buffers";
+	if (UseMSRTT() && gl.msrtt == 1 && gl.angle) return "render-to-texture (EXT), resolved in tile memory (ANGLE)";
 	if (UseMSRTT() && gl.msrtt == 1) return "render-to-texture (EXT), resolved in tile memory";
 	if (UseMSRTT() && gl.msrtt == 2) return "render-to-texture (IMG), resolved in tile memory";
 	if (gl.angle && gl.msrtt) return "multisampled renderbuffers, blit resolve (ANGLE: its render-to-texture is emulated)";
