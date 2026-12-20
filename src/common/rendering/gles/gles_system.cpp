@@ -21,6 +21,9 @@
 #include "printf.h"
 #include "hw_multidrawtest.h"
 #include "hw_dynlightdata.h"
+#ifdef ANDROID
+#include "AngleShaderCache.h"
+#endif
 
 CVAR(Bool, gles_use_mapped_buffer, false, 0);
 CVAR(Bool, gles_force_glsl_v100, false, 0);
@@ -468,6 +471,17 @@ namespace OpenGLESRenderer
 					&& (gles.pFramebufferFetchBarrier = GetProc("glFramebufferFetchBarrierEXT")) != nullptr)
 				gles.framebufferFetch = 2;
 		}
+#ifdef ANDROID
+		// ANGLE's first framebuffer fetch draw would switch every later render pass to its fetch mode for good
+		// (permanentlySwitchToFramebufferFetchMode, render pass objects on a tile based GPU): on an Adreno 830 that left
+		// PREY's MSAA 2x at 45 fps instead of 62 until a new context. The copy the fetch saves costs far less.
+		if (gles.framebufferFetch != 0 && angle_enabled() && angle_framebuffer_fetch_permanent())
+		{
+			gles.framebufferFetch = 0;
+			gles.pFramebufferFetchBarrier = nullptr;
+			Printf("GLES framebuffer fetch: left unused (ANGLE would switch every later render pass to its fetch mode)\n");
+		}
+#endif
 		Printf("GLES framebuffer fetch: %s\n", gles.framebufferFetch == 1 ? "coherent" : gles.framebufferFetch == 2 ? "non-coherent" : "no");
 
 		gles.msrtt = gles.msrttMaxSamples = 0;

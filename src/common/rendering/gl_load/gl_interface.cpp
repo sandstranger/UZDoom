@@ -31,6 +31,9 @@
 #include "printf.h"
 #include "gl_interface.h"
 #include "hw_multidrawtest.h"
+#ifdef ANDROID
+#include "AngleShaderCache.h"
+#endif
 #ifdef __ANDROID__
 #include <SDL.h>
 #endif
@@ -254,6 +257,17 @@ static void LoadESCapabilities()
 	else if (CheckExtension("GL_EXT_shader_framebuffer_fetch_non_coherent")
 			&& (gl.pFramebufferFetchBarrier = GetESProc("glFramebufferFetchBarrierEXT")) != nullptr)
 		gl.framebufferFetch = 2;
+#ifdef ANDROID
+	// ANGLE's first framebuffer fetch draw would switch every later render pass to its fetch mode for good
+	// (permanentlySwitchToFramebufferFetchMode, render pass objects on a tile based GPU): on an Adreno 830 that left
+	// PREY's MSAA 2x at 45 fps instead of 62 until a new context. The copy the fetch saves costs far less.
+	if (gl.framebufferFetch != 0 && angle_enabled() && angle_framebuffer_fetch_permanent())
+	{
+		gl.framebufferFetch = 0;
+		gl.pFramebufferFetchBarrier = nullptr;
+		Printf("GL framebuffer fetch: left unused (ANGLE would switch every later render pass to its fetch mode)\n");
+	}
+#endif
 	Printf("GL framebuffer fetch: %s\n", gl.framebufferFetch == 1 ? "coherent" : gl.framebufferFetch == 2 ? "non-coherent" : "no");
 
 	glGetIntegerv(GL_MAX_FRAGMENT_UNIFORM_COMPONENTS, &v);
