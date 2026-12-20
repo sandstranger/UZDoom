@@ -29,6 +29,13 @@ layout(binding=1) uniform sampler2D SceneFogTexture;
 #ifdef COMPOSE
 layout(binding=2) uniform sampler2D SceneColorTexture;
 layout(binding=3) uniform sampler2D SceneDepthTexture;
+layout(binding=4) uniform sampler2D LinearDepthTexture;	// for the depth debug view
+#ifdef SCENEDATA
+// the G-buffer goes on in the scene's fresh targets: its fog and normals into them too
+layout(binding=5) uniform sampler2D SceneNormalTexture;
+layout(location=1) out vec4 FragFog;
+layout(location=2) out vec4 FragNormal;
+#endif
 #else
 layout(binding=2) uniform sampler2D LinearDepthTexture;	// for the depth debug view (the occlusion is R8 alone)
 #endif
@@ -54,10 +61,31 @@ void main()
 	float attenutation = ssao.x;
 
 #ifdef COMPOSE
-	// The scene with its ambient occlusion and its depth into the window, where the rest of the frame follows: neither
-	// the scene's colors nor its depth have to be loaded into the tiles of their own frame buffer again for that.
-	FragColor = vec4(mix(texelFetch(SceneColorTexture, ipos, 0).rgb, fogColor, 1.0 - attenutation), 1.0);
+	// The scene with its ambient occlusion and its depth into the window, where the rest of the frame follows, or into
+	// the scene's fresh targets (RESTART), where the scene goes on: neither the scene's colors nor its depth have to be
+	// loaded into the tiles of their own frame buffer again for that. The colors the blend below would have made, in the
+	// scene's targets its alpha too (the window's stays opaque).
+	if (DebugMode == 0)
+	{
+		vec4 scene = texelFetch(SceneColorTexture, ipos, 0);
+		float a = 1.0 - attenutation;
+#ifdef RESTART
+		FragColor = vec4(mix(scene.rgb, fogColor, a), a * a + scene.a * attenutation);
+#else
+		FragColor = vec4(mix(scene.rgb, fogColor, a), 1.0);
+#endif
+	}
+	else if (DebugMode < 3)
+		FragColor = vec4(attenutation, attenutation, attenutation, 1.0);
+	else if (DebugMode == 3)
+		FragColor = vec4(vec3(texture(LinearDepthTexture, TexCoord).x / 1000.0), 1.0);
+	else
+		FragColor = vec4(ssao.xyz, 1.0);
 	gl_FragDepth = texelFetch(SceneDepthTexture, ipos, 0).x;
+#ifdef SCENEDATA
+	FragFog = texelFetch(SceneFogTexture, ipos, 0);
+	FragNormal = texelFetch(SceneNormalTexture, ipos, 0);
+#endif
 #else
 	if (DebugMode == 0)
 		FragColor = vec4(fogColor, 1.0 - attenutation);

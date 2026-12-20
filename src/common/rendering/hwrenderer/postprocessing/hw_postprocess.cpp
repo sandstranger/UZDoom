@@ -205,27 +205,26 @@ void PPBloom::RenderBloom(PPRenderState *renderstate, int sceneWidth, int sceneH
 	{
 		PPTexture &bloom = TileBlur(renderstate, blurUniforms, NumBloomLevels);
 
-		if (renderstate->FinalOutputToWindow)
+		// The bloom is not blended over the scene's own image: its pass would begin by loading the whole image back into
+		// the tiles. The scene and the bloom go into another target at once instead, the window when nothing follows
+		// (PPRenderState::FinalOutputToWindow), else the next pipeline image.
+		const IntRect &scene = screen->mSceneViewport, &whole = screen->mScreenViewport;
+		if (scene.left == whole.left && scene.top == whole.top && scene.width == whole.width && scene.height == whole.height)
 		{
-			const IntRect &scene = screen->mSceneViewport, &whole = screen->mScreenViewport;
-			if (scene.left == whole.left && scene.top == whole.top && scene.width == whole.width && scene.height == whole.height)
-			{
-				// the scene and the bloom into the window: the scene's frame buffer is not loaded into the tiles and
-				// written out again to blend it there
-				renderstate->Clear();
-				renderstate->Shader = &BloomCompose;
-				renderstate->Viewport = whole;
-				renderstate->SetInputTexture(0, &bloom, PPFilterMode::Linear);
-				renderstate->SetInputCurrent(1);
-				renderstate->SetOutputFinal();
-				renderstate->SetNoBlend();
-				renderstate->Draw();
-				renderstate->PopGroup();
-				return;
-			}
-			// a smaller view (a status bar): the whole image first, the bloom blended over its part in the same pass
-			CopyToFinal(renderstate);
+			renderstate->Clear();
+			renderstate->Shader = &BloomCompose;
+			renderstate->Viewport = whole;
+			renderstate->SetInputTexture(0, &bloom, PPFilterMode::Linear);
+			renderstate->SetInputCurrent(1);
+			renderstate->SetOutputFinal();
+			renderstate->SetNoBlend();
+			renderstate->Draw();
+			renderstate->PopGroup();
+			return;
 		}
+		// a smaller view (a status bar): the whole image into that target first, the bloom blended over its part in the
+		// same pass
+		CopyToFinal(renderstate);
 
 		renderstate->Clear();
 		renderstate->Shader = &BloomCombine;
@@ -976,6 +975,8 @@ void PPAmbientOcclusion::CreateShaders()
 	Combine = { "shaders/pp/ssaocombine.fp", "", AmbientCombineUniforms::Desc() };
 	CombineMS = { "shaders/pp/ssaocombine.fp", "#define MULTISAMPLE\n", AmbientCombineUniforms::Desc() };
 	CombineWindow = { "shaders/pp/ssaocombine.fp", "#define COMPOSE\n", AmbientCombineUniforms::Desc() };
+	CombineRestart = { "shaders/pp/ssaocombine.fp", "#define COMPOSE\n#define RESTART\n", AmbientCombineUniforms::Desc() };
+	CombineRestartData = { "shaders/pp/ssaocombine.fp", "#define COMPOSE\n#define RESTART\n#define SCENEDATA\n", AmbientCombineUniforms::Desc() };
 
 	LastQuality = gl_ssao;
 }
@@ -1128,13 +1129,18 @@ void PPAmbientOcclusion::Render(PPRenderState *renderstate, float m5, int sceneW
 	else
 		renderstate->SetInputSceneNormal(0, PPFilterMode::Linear);
 	renderstate->SetInputSceneFog(1);
-	if (renderstate->FinalOutputToWindow)
+	if (renderstate->FinalOutputToWindow || renderstate->RestartScene)
 	{
-		// the scene, its occlusion and its depth into the window: the rest of the scene and the frame follow there
-		renderstate->Shader = &CombineWindow;
+		// the scene, its occlusion and its depth into the window, where the rest of the scene and the frame follow, or
+		// into the scene's fresh targets (PPRenderState::RestartScene; with the G-buffer going on, its fog and normals too)
+		const bool restart = !renderstate->FinalOutputToWindow, data = restart && renderstate->RestartSceneData;
+		renderstate->Shader = data ? &CombineRestartData : restart ? &CombineRestart : &CombineWindow;
 		renderstate->SetInputSceneColor(2);
 		renderstate->SetInputSceneDepth(3);
-		renderstate->SetOutputFinal();
+		renderstate->SetInputTexture(4, &LinearDepthTexture);	// gl_ssao_debug 3's depth view
+		if (data) renderstate->SetInputSceneNormal(5);
+		if (restart) renderstate->SetOutputSceneColor();
+		else renderstate->SetOutputFinal();
 		renderstate->WriteDepth = true;
 		renderstate->SetNoBlend();
 		renderstate->Draw();

@@ -46,6 +46,9 @@ EXTERN_CVAR(Int, gl_debug_level)
 CVAR(Int, gl_multisample, 1, CVAR_ARCHIVE|CVAR_GLOBALCONFIG);
 // shared with the GLES renderer (gles_renderbuffers.cpp); see UseMSRTT
 CVAR(Bool, gl_msaa_angle_rtt, false, CVAR_ARCHIVE|CVAR_GLOBALCONFIG);
+// the restart of the scene for its ambient occlusion (FGLRenderBuffers::CanRestartScene); off: the occlusion is blended
+// over the scene's own targets, which a tiler loads back for it
+CVAR(Bool, gl_scenerestart, true, 0)
 
 namespace OpenGLRenderer
 {
@@ -131,6 +134,10 @@ FGLRenderBuffers::~FGLRenderBuffers()
 
 void FGLRenderBuffers::ClearScene()
 {
+	DeleteSceneSet(mOtherScene);
+	mOtherSceneData = false;
+	mScenePipe = 0;
+	mSceneSetsSwapped = false;
 	if (mSceneDataFB.handle == mSceneFB.handle) mSceneDataFB.handle = 0;	// render-to-texture: one frame buffer
 	DeleteFrameBuffer(mSceneFB);
 	DeleteFrameBuffer(mSceneDataFB);
@@ -222,9 +229,10 @@ void FGLRenderBuffers::Setup(int width, int height, int sceneWidth, int sceneHei
 
 	bool needsSceneTextures = (gl_ssao != 0);
 	int samples = V_MultisampleCount(gl_multisample, MultisampleLimit());
-	// SSAO needs the G-buffer, which multisampled render-to-texture cannot hold: those scene
-	// buffers are multisampled renderbuffers, limited to what their formats support.
-	if (gl.esversion > 0 && needsSceneTextures) samples = V_MultisampleCount(samples, mMaxSamples);
+	// SSAO needs the G-buffer, which multisampled render-to-texture holds only with its second
+	// extension: else those scene buffers are multisampled renderbuffers, limited to what their
+	// formats support.
+	if (gl.esversion > 0 && needsSceneTextures && !(UseMSRTT() && gl.msrtt == 1 && gl.msrtt2)) samples = V_MultisampleCount(samples, mMaxSamples);
 
 	GLint activeTex;
 	GLint textureBinding;
@@ -585,6 +593,37 @@ PPGLFrameBuffer FGLRenderBuffers::CreateFrameBufferRTT(const char *name, PPGLTex
 	return fb;
 }
 
+// EXT_multisampled_render_to_texture2: every attachment a texture of its own, its samples only in tile memory
+PPGLFrameBuffer FGLRenderBuffers::CreateFrameBufferRTT(const char *name, PPGLTexture colorbuffer0, PPGLTexture colorbuffer1, PPGLTexture colorbuffer2, PPGLTexture depthstencil, int samples)
+{
+	typedef void (APIENTRY *FT2DMS)(GLenum, GLenum, GLenum, GLuint, GLint, GLsizei);
+	auto attach = (FT2DMS)gl.pFramebufferTexture2DMultisample;
+	PPGLFrameBuffer fb;
+	glGenFramebuffers(1, &fb.handle);
+	glBindFramebuffer(GL_FRAMEBUFFER, fb.handle);
+	FGLDebug::LabelObject(GL_FRAMEBUFFER, fb.handle, name);
+	attach(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, colorbuffer0.handle, 0, samples);
+	if (colorbuffer1.handle != 0)
+		attach(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, colorbuffer1.handle, 0, samples);
+	if (colorbuffer2.handle != 0)
+		attach(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT2, GL_TEXTURE_2D, colorbuffer2.handle, 0, samples);
+	attach(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, depthstencil.handle, 0, samples);
+	if (colorbuffer1.handle != 0)
+	{
+		static const GLenum buffers[] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2 };
+		glDrawBuffers(colorbuffer2.handle != 0 ? 3 : 2, buffers);
+	}
+	if (CheckFrameBufferCompleteness())
+		ClearFrameBuffer(true, true);
+	else
+	{
+		glBindFramebuffer(GL_FRAMEBUFFER, 0);
+		glDeleteFramebuffers(1, &fb.handle);
+		fb.handle = 0;
+	}
+	return fb;
+}
+
 PPGLFrameBuffer FGLRenderBuffers::CreateFrameBuffer(const char *name, PPGLRenderBuffer color0, PPGLRenderBuffer color1, PPGLRenderBuffer color2, PPGLRenderBuffer depthstencil)
 {
 	PPGLFrameBuffer fb;
@@ -765,7 +804,7 @@ void FGLRenderBuffers::ClearFrameBuffer(bool stencil, bool depth)
 void FGLRenderBuffers::BlitSceneToTexture()
 {
 	if (mWindowFrame) return;	// the scene is in the window: the pipeline keeps its last image
-	mCurrentPipelineTexture = 0;
+	mCurrentPipelineTexture = mScenePipe;
 
 	if (mSceneSamples <= 1 || mMSAAMode == MSAA_RenderToTexture)
 	{
@@ -806,14 +845,14 @@ void FGLRenderBuffers::BlitSceneToTexture()
 //
 //==========================================================================
 
-void FGLRenderBuffers::ResolveSceneData()
+void FGLRenderBuffers::ResolveSceneData(bool stencil)
 {
 	if (!mResolveSceneData) return;
 	rtStatsGL.resolves++;
 
 	glBindFramebuffer(GL_READ_FRAMEBUFFER, mSceneDataFB.handle);
 	struct { GLenum attachment; GLuint target; } colors[] = {
-		{ GL_COLOR_ATTACHMENT0, mPipelineFB[0].handle },
+		{ GL_COLOR_ATTACHMENT0, mPipelineFB[mScenePipe].handle },
 		{ GL_COLOR_ATTACHMENT1, mSceneFogResolveFB.handle },
 		{ GL_COLOR_ATTACHMENT2, mSceneNormalResolveFB.handle } };
 	for (auto &c : colors)
@@ -824,7 +863,8 @@ void FGLRenderBuffers::ResolveSceneData()
 	}
 	glReadBuffer(GL_COLOR_ATTACHMENT0);
 	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, mSceneDepthResolveFB.handle);
-	glBlitFramebuffer(0, 0, mWidth, mHeight, 0, 0, mWidth, mHeight, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+	// (the stencil of a portal's scene for its restart: EndSceneRestart)
+	glBlitFramebuffer(0, 0, mWidth, mHeight, 0, 0, mWidth, mHeight, stencil ? GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT : GL_DEPTH_BUFFER_BIT, GL_NEAREST);
 
 	glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
 	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
@@ -1057,6 +1097,352 @@ void FGLRenderBuffers::BindSceneFB(bool sceneData)
 
 //==========================================================================
 //
+// The restart of the scene for its ambient occlusion (see CanRestartScene)
+//
+//==========================================================================
+
+namespace
+{
+	// raw ESSL programs drawn into the scene's new targets after the occlusion's combine, in the same render pass
+	struct RestartProgram
+	{
+		GLuint handle = 0;
+		bool failed = false;
+		GLint bit = -1;
+	};
+	RestartProgram RestartCopy[2];	// [sceneData]: the old targets' contents outside the scene's view
+	RestartProgram RestartStencil;	// one bit of the old stencil
+
+	// (OpenGL ES 3.1 for the stencil texturing: every shader of a program has the same version)
+	const char *const RestartVertex = "#version 310 es\nin vec4 PositionInProjection;\nvoid main() { gl_Position = PositionInProjection; }\n";
+
+	bool BuildRestartProgram(RestartProgram &program, const char *fragment, const char *const *samplers, int numSamplers)
+	{
+		if (program.handle != 0) return true;
+		if (program.failed) return false;
+		const char *sources[2] = { RestartVertex, fragment };
+		const GLenum types[2] = { GL_VERTEX_SHADER, GL_FRAGMENT_SHADER };
+		GLuint built = glCreateProgram();
+		bool ok = built != 0;
+		char log[512] = {};
+		for (int i = 0; i < 2 && ok; i++)
+		{
+			GLuint shader = glCreateShader(types[i]);
+			glShaderSource(shader, 1, &sources[i], nullptr);
+			glCompileShader(shader);
+			GLint status = 0;
+			glGetShaderiv(shader, GL_COMPILE_STATUS, &status);
+			if (status) glAttachShader(built, shader);
+			else
+			{
+				glGetShaderInfoLog(shader, sizeof(log) - 1, nullptr, log);
+				ok = false;
+			}
+			glDeleteShader(shader);
+		}
+		if (ok)
+		{
+			glBindAttribLocation(built, VATTR_VERTEX, "PositionInProjection");
+			glLinkProgram(built);
+			GLint status = 0;
+			glGetProgramiv(built, GL_LINK_STATUS, &status);
+			ok = status != 0;
+			if (!ok) glGetProgramInfoLog(built, sizeof(log) - 1, nullptr, log);
+		}
+		if (!ok)
+		{
+			Printf("A program of the scene's restart did not build: the ambient occlusion is blended over the scene\n%s\n", log);
+			if (built != 0) glDeleteProgram(built);
+			program.failed = true;
+			return false;
+		}
+		program.handle = built;
+		glUseProgram(built);
+		for (int i = 0; i < numSamplers; i++)
+		{
+			const GLint location = glGetUniformLocation(built, samplers[i]);
+			if (location >= 0) glUniform1i(location, i);
+		}
+		program.bit = glGetUniformLocation(built, "Bit");
+		return true;
+	}
+
+	bool UseRestartCopy(bool sceneData)
+	{
+		RestartProgram &program = RestartCopy[sceneData ? 1 : 0];
+		if (program.handle != 0)
+		{
+			glUseProgram(program.handle);
+			return true;
+		}
+		if (program.failed) return false;
+		static const char *const samplers[] = { "SceneColor", "SceneDepth", "SceneFog", "SceneNormal" };
+		FString fragment = "#version 310 es\n";
+		if (sceneData) fragment << "#define SCENEDATA\n";
+		fragment <<
+			"precision highp float;\nprecision highp int;\nprecision highp sampler2D;\n"
+			"uniform sampler2D SceneColor;\nuniform sampler2D SceneDepth;\n"
+			"layout(location = 0) out vec4 FragColor;\n"
+			"#ifdef SCENEDATA\n"
+			"uniform sampler2D SceneFog;\nuniform sampler2D SceneNormal;\n"
+			"layout(location = 1) out vec4 FragFog;\nlayout(location = 2) out vec4 FragNormal;\n"
+			"#endif\n"
+			"void main()\n{\n"
+			"	ivec2 p = ivec2(gl_FragCoord.xy);\n"
+			"	FragColor = texelFetch(SceneColor, p, 0);\n"
+			"	gl_FragDepth = texelFetch(SceneDepth, p, 0).x;\n"
+			"#ifdef SCENEDATA\n"
+			"	FragFog = texelFetch(SceneFog, p, 0);\n"
+			"	FragNormal = texelFetch(SceneNormal, p, 0);\n"
+			"#endif\n"
+			"}\n";
+		if (!BuildRestartProgram(program, fragment.GetChars(), samplers, sceneData ? 4 : 2)) return false;
+		glUseProgram(program.handle);
+		return true;
+	}
+
+	// stencil texturing (OpenGL ES 3.1)
+	bool UseRestartStencil()
+	{
+		static const char *const samplers[] = { "SceneStencil" };
+		static const char *const fragment =
+			"#version 310 es\n"
+			"precision highp float;\nprecision highp int;\n"
+			"uniform highp usampler2D SceneStencil;\nuniform uint Bit;\n"
+			"layout(location = 0) out vec4 FragColor;\n"
+			"void main()\n{\n"
+			"	if ((texelFetch(SceneStencil, ivec2(gl_FragCoord.xy), 0).r & Bit) == 0u) discard;\n"
+			"	FragColor = vec4(0.0);\n"
+			"}\n";
+		if (!BuildRestartProgram(RestartStencil, fragment, samplers, 1)) return false;
+		glUseProgram(RestartStencil.handle);
+		return true;
+	}
+
+	void ClearRestartPrograms()
+	{
+		for (RestartProgram *program : { &RestartCopy[0], &RestartCopy[1], &RestartStencil })
+		{
+			if (program->handle != 0) glDeleteProgram(program->handle);
+			*program = {};
+		}
+	}
+}
+
+// Without it (OpenGL), with the scene in the window, or with multisample textures (OpenGL): the blend. A portal's scene
+// (its stencil marks where it is drawn) needs stencil texturing to restore that.
+// (the programs it needs are made here: one that does not build leaves the blend)
+bool FGLRenderBuffers::CanRestartScene(int stencilValue, bool sceneData)
+{
+	if (gl.esversion == 0 || !gl_scenerestart || mWindowFrame || !mSceneFB) return false;
+	const bool textures = mSceneUsesTextures && (mMSAAMode == MSAA_None || mMSAAMode == MSAA_RenderToTexture);
+	if (!textures && !mResolveSceneData) return false;
+	if (stencilValue > 0 && (stencilValue > 255 || !UseRestartStencil())) return false;
+	const IntRect &view = screen->mSceneViewport;
+	const bool outside = view.left > 0 || view.top > 0 || view.left + view.width < mWidth || view.top + view.height < mHeight;
+	if (outside && !UseRestartCopy(sceneData)) return false;
+	return true;
+}
+
+// At the start of a scene: it is drawn into the first set (the second one has no G-buffer unless a scene went on in it)
+void FGLRenderBuffers::StartScene()
+{
+	if (mSceneSetsSwapped) SwapSceneSets();
+}
+
+bool FGLRenderBuffers::MakeOtherScene(bool sceneData)
+{
+	SceneSet &o = mOtherScene;
+	if (o.fb && (!sceneData || mOtherSceneData)) return true;
+
+	// (made between the post process' own bindings: the texture unit it set up stays as it was)
+	GLint activeTex, textureBinding;
+	glGetIntegerv(GL_ACTIVE_TEXTURE, &activeTex);
+	glGetIntegerv(GL_TEXTURE_BINDING_2D, &textureBinding);
+	const int w = mWidth, h = mHeight;
+	if (mMSAAMode == MSAA_Renderbuffers)
+	{
+		if (!o.fb)
+		{
+			o.multisampleBuf = CreateRenderBuffer("SceneMultisample", GL_RGBA8, w, h, mSceneSamples);
+			o.depthStencilBuf = CreateRenderBuffer("SceneDepthStencil", GL_DEPTH24_STENCIL8, w, h, mSceneSamples);
+			o.fb = CreateFrameBuffer("SceneFB", o.multisampleBuf, o.depthStencilBuf);
+		}
+		if (sceneData)
+		{
+			o.fogBuf = CreateRenderBuffer("SceneFog", GL_RGBA8, w, h, mSceneSamples);
+			o.normalBuf = CreateRenderBuffer("SceneNormal", GL_RGB10_A2, w, h, mSceneSamples);
+			o.dataFB = CreateFrameBuffer("SceneGBufferFB", o.multisampleBuf, o.fogBuf, o.normalBuf, o.depthStencilBuf);
+		}
+	}
+	else
+	{
+		const int other = 1 - mScenePipe;
+		glActiveTexture(GL_TEXTURE0);
+		CreatePipelineTexture(other);
+		if (!o.fb)
+		{
+			o.depthStencilTex = Create2DTexture("SceneDepthStencil", GL_DEPTH24_STENCIL8, w, h);
+			o.fb = mMSAAMode == MSAA_RenderToTexture
+				? CreateFrameBufferRTT("SceneFB", mPipelineTexture[other], {}, {}, o.depthStencilTex, mSceneSamples)
+				: CreateFrameBuffer("SceneFB", mPipelineTexture[other], {}, {}, o.depthStencilTex, false);
+		}
+		if (sceneData)
+		{
+			o.fogTex = Create2DTexture("SceneFog", GL_RGBA8, w, h);
+			o.normalTex = Create2DTexture("SceneNormal", GL_RGB10_A2, w, h);
+			o.dataFB = mMSAAMode == MSAA_RenderToTexture
+				? CreateFrameBufferRTT("SceneGBufferFB", mPipelineTexture[other], o.fogTex, o.normalTex, o.depthStencilTex, mSceneSamples)
+				: CreateFrameBuffer("SceneGBufferFB", mPipelineTexture[other], o.fogTex, o.normalTex, o.depthStencilTex, false);
+		}
+		glBindTexture(GL_TEXTURE_2D, textureBinding);
+		glActiveTexture(activeTex);
+	}
+	if (sceneData) mOtherSceneData = true;
+	if (!o.fb || (sceneData && !o.dataFB))
+	{
+		DeleteSceneSet(o);
+		mOtherSceneData = false;
+		return false;
+	}
+	return true;
+}
+
+void FGLRenderBuffers::DeleteSceneSet(SceneSet &set)
+{
+	if (set.dataFB.handle == set.fb.handle) set.dataFB.handle = 0;
+	DeleteFrameBuffer(set.fb);
+	DeleteFrameBuffer(set.dataFB);
+	DeleteTexture(set.depthStencilTex);
+	DeleteTexture(set.fogTex);
+	DeleteTexture(set.normalTex);
+	DeleteRenderBuffer(set.multisampleBuf);
+	DeleteRenderBuffer(set.depthStencilBuf);
+	DeleteRenderBuffer(set.fogBuf);
+	DeleteRenderBuffer(set.normalBuf);
+}
+
+void FGLRenderBuffers::SwapSceneSets()
+{
+	SceneSet &o = mOtherScene;
+	if (mMSAAMode == MSAA_Renderbuffers)
+	{
+		// (the resolve targets stay: both sets resolve into them)
+		std::swap(mSceneMultisampleBuf, o.multisampleBuf);
+		std::swap(mSceneDepthStencilBuf, o.depthStencilBuf);
+		std::swap(mSceneFogBuf, o.fogBuf);
+		std::swap(mSceneNormalBuf, o.normalBuf);
+	}
+	else
+	{
+		std::swap(mSceneDepthStencilTex, o.depthStencilTex);
+		std::swap(mSceneFogTex, o.fogTex);
+		std::swap(mSceneNormalTex, o.normalTex);
+		mScenePipe = 1 - mScenePipe;
+	}
+	std::swap(mSceneFB, o.fb);
+	std::swap(mSceneDataFB, o.dataFB);
+	mOtherSceneData = o.dataFB.handle != 0;
+	mSceneSetsSwapped = !mSceneSetsSwapped;
+}
+
+// The combine's frame buffer: the other set, nothing of it loaded (the combine and EndSceneRestart write every pixel,
+// the stencil is cleared). False: it could not be made, the combine goes over the scene's own frame buffer.
+bool FGLRenderBuffers::BindSceneRestartFB(bool sceneData)
+{
+	if (!MakeOtherScene(sceneData))
+	{
+		BindSceneFB(false);
+		return false;
+	}
+	rtStatsGL.fboBinds++;
+	glBindFramebuffer(GL_FRAMEBUFFER, sceneData ? mOtherScene.dataFB.handle : mOtherScene.fb.handle);
+	static const GLenum buffers[] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2 };
+	if (sceneData) glDrawBuffers(3, buffers);	// (a frame buffer's own state; the render state set the old one's to 1)
+	if (gl.flags & RFL_INVALIDATE_BUFFER)
+	{
+		static const GLenum attachments[] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2, GL_DEPTH_STENCIL_ATTACHMENT };
+		static const GLenum attachmentsScene[] = { GL_COLOR_ATTACHMENT0, GL_DEPTH_STENCIL_ATTACHMENT };
+		if (sceneData) glInvalidateFramebuffer(GL_FRAMEBUFFER, 4, attachments);
+		else glInvalidateFramebuffer(GL_FRAMEBUFFER, 2, attachmentsScene);
+	}
+	glStencilMask(0xff);
+	glClearStencil(0);
+	glClear(GL_STENCIL_BUFFER_BIT);
+	return true;
+}
+
+// After the combine, in its render pass and with its depth state (gl_FragDepth): the old set's contents outside the
+// scene's view (a status bar's place, what is around a smaller view: up to four rectangles)
+void FGLRenderBuffers::RestartSceneOutside(bool sceneData)
+{
+	const IntRect &view = screen->mSceneViewport;
+	const int right = view.left + view.width, top = view.top + view.height;
+	if (view.left <= 0 && view.top <= 0 && right >= mWidth && top >= mHeight) return;
+	if (!UseRestartCopy(sceneData)) return;	// (CanRestartScene built it)
+	glActiveTexture(GL_TEXTURE0);
+	glBindTexture(GL_TEXTURE_2D, mPipelineTexture[mScenePipe].handle);
+	glActiveTexture(GL_TEXTURE1);
+	glBindTexture(GL_TEXTURE_2D, mSceneDepthStencilTex.handle);
+	if (sceneData)
+	{
+		glActiveTexture(GL_TEXTURE2);
+		glBindTexture(GL_TEXTURE_2D, mSceneFogTex.handle);
+		glActiveTexture(GL_TEXTURE3);
+		glBindTexture(GL_TEXTURE_2D, mSceneNormalTex.handle);
+	}
+	glActiveTexture(GL_TEXTURE0);
+	glViewport(0, 0, mWidth, mHeight);
+	glEnable(GL_SCISSOR_TEST);
+	const int rects[4][4] = {
+		{ 0, 0, mWidth, view.top },
+		{ 0, top, mWidth, mHeight - top },
+		{ 0, view.top, view.left, view.height },
+		{ right, view.top, mWidth - right, view.height } };
+	for (auto &r : rects)
+	{
+		if (r[2] <= 0 || r[3] <= 0) continue;
+		glScissor(r[0], r[1], r[2], r[3]);
+		GLRenderer->RenderScreenQuad();
+	}
+	// the scene's own (HWDrawInfo::Set3DViewport: the 3D has no other), the post process state turns the test back on
+	glScissor(view.left, view.top, view.width, view.height);
+	glDisable(GL_SCISSOR_TEST);
+}
+
+// Then, still in that render pass: the stencil of a portal's scene, and the sets swap
+void FGLRenderBuffers::EndSceneRestart(int stencilValue)
+{
+	if (stencilValue > 0 && UseRestartStencil())
+	{
+		// where the portal's scene is drawn, and the portals around it: each bit up to its value, one draw each
+		glViewport(0, 0, mWidth, mHeight);
+		glActiveTexture(GL_TEXTURE0);
+		glBindTexture(GL_TEXTURE_2D, mSceneDepthStencilTex.handle);
+		glTexParameteri(GL_TEXTURE_2D, GL_DEPTH_STENCIL_TEXTURE_MODE, GL_STENCIL_INDEX);
+		glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+		glEnable(GL_STENCIL_TEST);
+		glStencilFunc(GL_ALWAYS, 0xff, 0xff);
+		glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+		for (int bit = 1; bit <= stencilValue; bit <<= 1)
+		{
+			glStencilMask(bit);
+			glUniform1ui(RestartStencil.bit, bit);
+			GLRenderer->RenderScreenQuad();
+		}
+		glTexParameteri(GL_TEXTURE_2D, GL_DEPTH_STENCIL_TEXTURE_MODE, GL_DEPTH_COMPONENT);
+		// as the portal left them (HWPortal::SetupStencil: SetStencil(1, SOP_Keep) before stencilValue went up)
+		glStencilMask(0xff);
+		glStencilFunc(GL_EQUAL, stencilValue, ~0u);
+		glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+		glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+		glDisable(GL_STENCIL_TEST);	// (the post process state turns it back on)
+	}
+	SwapSceneSets();
+}
+
+//==========================================================================
+//
 // Binds the scene color texture to the specified texture unit
 //
 //==========================================================================
@@ -1067,7 +1453,7 @@ void FGLRenderBuffers::BindSceneColorTexture(int index)
 	if (SceneDataMultisampled())
 		glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, mSceneMultisampleTex.handle);
 	else
-		glBindTexture(GL_TEXTURE_2D, mPipelineTexture[0].handle);
+		glBindTexture(GL_TEXTURE_2D, mPipelineTexture[mScenePipe].handle);
 }
 
 //==========================================================================
@@ -1144,7 +1530,7 @@ void FGLRenderBuffers::BindCurrentFB()
 	// texture is current, drawing on through the scene frame buffer keeps the scene, the HUD and
 	// the 2D in one render pass on a tiler; another frame buffer object with the same texture ends
 	// the pass (the whole image stored, then loaded back for the 2D).
-	if (mCurrentPipelineTexture == 0 && mSceneSharesPipeline && mSceneFB)
+	if (mCurrentPipelineTexture == mScenePipe && mSceneSharesPipeline && mSceneFB)
 		glBindFramebuffer(GL_FRAMEBUFFER, mSceneFB.handle);
 	else
 		mPipelineFB[mCurrentPipelineTexture].Bind();
@@ -1187,7 +1573,12 @@ bool FGLRenderBuffers::BindNextFB()
 		glActiveTexture(activeTex);
 	}
 	rtStatsGL.fboBinds++;
-	mPipelineFB[out].Bind();
+	// the scene's own frame buffer for its pipeline texture, as BindCurrentFB has it: a pass drawing on over the image
+	// (a blend, the 2D) in another frame buffer object with the same texture would begin by loading it back
+	if (out == mScenePipe && mSceneSharesPipeline && mSceneFB)
+		glBindFramebuffer(GL_FRAMEBUFFER, mSceneFB.handle);
+	else
+		mPipelineFB[out].Bind();
 	return made;
 }
 
@@ -1239,11 +1630,12 @@ void FGLRenderBuffers::BindWindow()
 	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
 }
 
-// the frame buffer of the current pipeline image (the wipe's copies), a window frame's or not
+// the frame buffer of the current pipeline image (the wipe's copies), a window frame's or not; not the multisampled
+// render-to-texture one, which is not read from
 void FGLRenderBuffers::BindImageFB()
 {
 	rtStatsGL.fboBinds++;
-	if (mCurrentPipelineTexture == 0 && mSceneSharesPipeline && mSceneFB)
+	if (mCurrentPipelineTexture == mScenePipe && mSceneSharesPipeline && mSceneFB && mMSAAMode != MSAA_RenderToTexture)
 		glBindFramebuffer(GL_FRAMEBUFFER, mSceneFB.handle);
 	else
 		mPipelineFB[mCurrentPipelineTexture].Bind();
@@ -1362,6 +1754,7 @@ bool GLPPRenderState::MapsAvailable()
 void GLPPRenderState::ClearMaps()
 {
 	tilePixelMaps.Clear();
+	ClearRestartPrograms();
 }
 
 //==========================================================================
@@ -1452,6 +1845,7 @@ void GLPPRenderState::Draw()
 
 	// Set render target
 	bool madeTarget = false;	// its frame buffer was made here, and cleared: nothing to load, nothing to throw away
+	bool restart = false;
 	switch (Output.Type)
 	{
 	default:
@@ -1477,7 +1871,9 @@ void GLPPRenderState::Draw()
 		break;
 
 	case PPTextureType::SceneColor:
-		buffers->BindSceneFB(false);
+		// (RestartScene: the scene's second set of targets, where it goes on - FGLRenderBuffers::CanRestartScene)
+		if (RestartScene) restart = madeTarget = buffers->BindSceneRestartFB(RestartSceneData);
+		else buffers->BindSceneFB(false);
 		break;
 
 	case PPTextureType::SwapChain:
@@ -1585,6 +1981,7 @@ void GLPPRenderState::Draw()
 		glDepthFunc(GL_ALWAYS);
 		glDepthMask(GL_TRUE);
 		GLRenderer->RenderScreenQuad();
+		if (restart) buffers->RestartSceneOutside(RestartSceneData);
 		glDepthMask(depthMask);
 		glDepthFunc(depthFunc);
 		glDisable(GL_DEPTH_TEST);
@@ -1597,6 +1994,8 @@ void GLPPRenderState::Draw()
 	// Advance to next PP texture if our output was sent there
 	if (Output.Type == PPTextureType::NextPipelineTexture)
 		buffers->NextTexture();
+	if (restart)
+		buffers->EndSceneRestart(screen->stencilValue);
 
 	glViewport(screen->mScreenViewport.left, screen->mScreenViewport.top, screen->mScreenViewport.width, screen->mScreenViewport.height);
 }
@@ -1654,7 +2053,8 @@ int FGLRenderBuffers::NextEye(int eyeCount)
 // GLES 3.0 scene buffers. MSAA, in order of preference:
 //  - EXT/IMG multisampled render-to-texture: the samples live in tile memory and are
 //    resolved into the pipeline texture when the tile is written out (no multisampled
-//    buffer in memory, no blit). Only with one color attachment, so not with SSAO.
+//    buffer in memory, no blit). With SSAO only EXT_multisampled_render_to_texture2 holds the
+//    G-buffer (its fog, normals and depth stencil are textures resolved the same way).
 //  - multisampled renderbuffers + glBlitFramebuffer resolve (GLES 3.0 core); with SSAO
 //    the G-buffer attachments are resolved into textures before SSAO (ResolveSceneData).
 //  - no multisampling.
@@ -1664,6 +2064,24 @@ int FGLRenderBuffers::NextEye(int eyeCount)
 void FGLRenderBuffers::CreateSceneES(int width, int height, int samples, bool needsSceneTextures)
 {
 	ClearScene();
+	if (samples > 1 && needsSceneTextures && UseMSRTT() && gl.msrtt == 1 && gl.msrtt2)
+	{
+		int s = V_MultisampleCount(samples, gl.msrttMaxSamples);
+		mSceneDepthStencilTex = Create2DTexture("SceneDepthStencil", GL_DEPTH24_STENCIL8, width, height);
+		mSceneFogTex = Create2DTexture("SceneFog", GL_RGBA8, width, height);
+		mSceneNormalTex = Create2DTexture("SceneNormal", GL_RGB10_A2, width, height);
+		mSceneFB = CreateFrameBufferRTT("SceneFB", mPipelineTexture[0], {}, {}, mSceneDepthStencilTex, s);
+		mSceneDataFB = CreateFrameBufferRTT("SceneGBufferFB", mPipelineTexture[0], mSceneFogTex, mSceneNormalTex, mSceneDepthStencilTex, s);
+		if (mSceneFB && mSceneDataFB)
+		{
+			mMSAAMode = MSAA_RenderToTexture;
+			mSceneSamples = s;
+			mSceneSharesPipeline = true;	// (see the branch below)
+			return;
+		}
+		ClearScene();
+		Printf("Multisampled render-to-texture G-buffer incomplete; using multisampled renderbuffers.\n");
+	}
 	if (samples > 1 && !needsSceneTextures && UseMSRTT())
 	{
 		int s = V_MultisampleCount(samples, gl.msrttMaxSamples);
@@ -1674,6 +2092,10 @@ void FGLRenderBuffers::CreateSceneES(int width, int height, int samples, bool ne
 			mSceneDataFB = mSceneFB;
 			mMSAAMode = MSAA_RenderToTexture;
 			mSceneSamples = s;
+			// What follows the scene in its pipeline texture (the weapon, the maps drawn in place, the 2D) goes on in
+			// its render pass, its samples resolved once at its end: another frame buffer object with that texture
+			// would begin by loading the resolved image back.
+			mSceneSharesPipeline = true;
 			return;
 		}
 		DeleteRenderBuffer(mSceneDepthStencilBuf);

@@ -256,6 +256,13 @@ public:
 	bool WriteDepth = false;
 	// The scene goes on after these passes (the ambient occlusion): its depth has to stay.
 	bool KeepSceneDepth = false;
+	// The backend's offer for the ambient occlusion (the OpenGL ES backend on a tiler, FGLRenderBuffers::CanRestartScene):
+	// its combine writes the occluded scene and its depth into fresh scene targets, where the scene goes on
+	// (SetOutputSceneColor, WriteDepth, no blend), instead of blending the occlusion over the scene's own targets, whose
+	// render pass would begin by loading them back. RestartSceneData: the G-buffer goes on too (a portal's scene gets an
+	// occlusion of its own), the combine copies the fog and normals.
+	bool RestartScene = false;
+	bool RestartSceneData = false;
 
 	void SetOutputShadowMap()
 	{
@@ -869,6 +876,8 @@ private:
 	PPShader Combine;
 	PPShader CombineMS;
 	PPShader CombineWindow;	// the scene, its occlusion and its depth into the window (PPRenderState::FinalOutputToWindow)
+	PPShader CombineRestart;	// that into the scene's fresh targets (PPRenderState::RestartScene)
+	PPShader CombineRestartData;	// with the fog and normals (PPRenderState::RestartSceneData)
 
 	PPTexture LinearDepthTexture;
 	PPTexture Ambient0;

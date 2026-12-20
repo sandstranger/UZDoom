@@ -1226,6 +1226,7 @@ set (PCH_SOURCES
 	common/rendering/hwrenderer/data/hw_shadowmap.cpp
 	common/rendering/hwrenderer/data/hw_programcache.cpp
 	common/rendering/hwrenderer/data/hw_batching.cpp
+	common/rendering/hwrenderer/data/hw_passtrace.cpp
 	common/rendering/hwrenderer/data/hw_shaderpatcher.cpp
 	common/rendering/hwrenderer/postprocessing/hw_postprocessshader.cpp
 	common/rendering/hwrenderer/postprocessing/hw_postprocess.cpp

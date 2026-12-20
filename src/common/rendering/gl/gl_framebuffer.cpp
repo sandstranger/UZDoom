@@ -60,6 +60,7 @@
 #include "hw_cvars.h"
 #include "bctranscode.h"
 #include "hw_batching.h"
+#include "hw_passtrace.h"
 #include "gl_shader.h"
 #include "hw_shadowmap_texpath.h"
 #include "hwrenderer/postprocessing/hw_postprocess_cvars.h"
@@ -1562,6 +1563,23 @@ void OpenGLFrameBuffer::Swap()
 		glInvalidateFramebuffer(GL_FRAMEBUFFER, 2, attachments);
 	}
 #endif
+	// gl_passtrace: the render passes a tiler runs for the frame (hw_passtrace.h), hooked and unhooked between frames
+	if (gl.esversion > 0)
+	{
+		if (PassTrace::Installed()) PassTrace::EndFrame();
+		if (PassTrace::Wanted() != PassTrace::Installed())
+		{
+			if (PassTrace::Installed()) PassTrace::Unhook();
+			else
+			{
+				PassTrace::Begin(gl_GetESProcAddress);
+				PassTrace::HookLoader();
+				PassTrace::Hook("glFramebufferTexture2DMultisampleEXT", &gl.pFramebufferTexture2DMultisample);
+				PassTrace::Hook("glMultiDrawArraysIndirectEXT", &gl.pMultiDrawArraysIndirect);
+				PassTrace::Hook("glMultiDrawElementsIndirectEXT", &gl.pMultiDrawElementsIndirect);
+			}
+		}
+	}
 	bool swapbefore = gl_finishbeforeswap && camtexcount == 0;
 	Finish.Reset();
 	Finish.Clock();
@@ -1789,6 +1807,7 @@ void OpenGLFrameBuffer::NextEye(int eyecount)
 
 void OpenGLFrameBuffer::SetSceneRenderTarget(bool useSSAO)
 {
+	GLRenderer->mBuffers->StartScene();
 	GLRenderer->mBuffers->BindSceneFB(useSSAO);
 }
 

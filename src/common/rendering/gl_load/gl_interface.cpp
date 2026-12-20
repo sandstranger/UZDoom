@@ -194,6 +194,7 @@ static void LoadESCapabilities()
 		if (gl.pFramebufferTexture2DMultisample && gl.pRenderbufferStorageMultisampleRTT)
 		{
 			gl.msrtt = 1;
+			gl.msrtt2 = CheckExtension("GL_EXT_multisampled_render_to_texture2");
 			glGetIntegerv(0x8D57 /* GL_MAX_SAMPLES_EXT */, &gl.msrttMaxSamples);
 		}
 	}
@@ -210,6 +211,7 @@ static void LoadESCapabilities()
 	if (gl.msrtt == 0 || gl.msrttMaxSamples < 2)
 	{
 		gl.msrtt = gl.msrttMaxSamples = 0;
+		gl.msrtt2 = false;
 		gl.pFramebufferTexture2DMultisample = gl.pRenderbufferStorageMultisampleRTT = nullptr;
 	}
 	gl.msaaMaxSamples = MaxSceneRenderbufferSamples();
@@ -283,7 +285,7 @@ static void LoadESCapabilities()
 
 	Printf("OpenGL ES %d.%d context%s, GLES 3.2 renderer; float16 targets %s, float32 targets %s, float32 filtering %s, MSAA render-to-texture %s (max %d), MSAA renderbuffers max %d\n",
 		gl.esphysical / 100, (gl.esphysical / 10) % 10, gl.angle ? " (ANGLE)" : "", gl.colorbuffer16f ? "yes" : "no", gl.colorbuffer32f ? "yes" : "no", gl.floatlinear ? "yes" : "no",
-		gl.msrtt == 1 ? "EXT" : gl.msrtt == 2 ? "IMG" : "no", gl.msrttMaxSamples, gl.msaaMaxSamples);
+		gl.msrtt == 1 ? (gl.msrtt2 ? "EXT 2" : "EXT") : gl.msrtt == 2 ? "IMG" : "no", gl.msrttMaxSamples, gl.msaaMaxSamples);
 	Printf("Dynamic buffers: %s, written ranges flushed explicitly\n", gl.bufferstorage ? "persistently mapped (EXT_buffer_storage)" : "mapped per use");
 }
 
@@ -299,6 +301,7 @@ void gl_LoadExtensions()
 
 	gl.esphysical = gl.esversion = 0;
 	gl.msrtt = gl.msrttMaxSamples = gl.msaaMaxSamples = 0;
+	gl.msrtt2 = false;
 	gl.pFramebufferTexture2DMultisample = gl.pRenderbufferStorageMultisampleRTT = nullptr;
 	gl.bufferstorage = false;
 	gl.pBufferStorage = nullptr;

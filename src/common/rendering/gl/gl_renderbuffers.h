@@ -222,9 +222,21 @@ public:
 	void BindSceneDepthTexture(int index);
 	void BlitSceneToTexture();
 
+	// SSAO on a tile based GPU (gl_tilepost): the occlusion is not blended over the scene's targets, whose render pass
+	// would begin by loading them back into the tiles. Its combine writes the occluded scene and its depth (with the
+	// G-buffer going on, the fog and normals too) into the second set of scene targets, cleared as they are bound, and
+	// the scene goes on there: BindSceneRestartFB before that draw, EndSceneRestart after it. The stencil of a portal's
+	// scene (stencilValue > 0) is restored from the old set's. False from CanRestartScene: the blend as before.
+	bool CanRestartScene(int stencilValue, bool sceneData);
+	bool BindSceneRestartFB(bool sceneData);
+	void RestartSceneOutside(bool sceneData);
+	void EndSceneRestart(int stencilValue);
+	// at the start of a scene (OpenGLFrameBuffer::SetSceneRenderTarget): back to the first set
+	void StartScene();
+
 	// MSAA without multisample textures (GLES 3.0): the multisampled G-buffer is resolved into
 	// single-sampled textures before SSAO reads it.
-	void ResolveSceneData();
+	void ResolveSceneData(bool stencil = false);
 	bool SceneDataMultisampled() const { return mSceneSamples > 1 && mMSAAMode != MSAA_RenderToTexture && !mResolveSceneData; }
 	int GetSceneSamples() const { return mSceneSamples > 1 ? mSceneSamples : 1; }
 	// Highest sample count offered for the scene (see the definition).
@@ -280,6 +292,16 @@ public:
 
 private:
 	void ClearScene();
+	// the scene's targets of one set (see CanRestartScene)
+	struct SceneSet
+	{
+		PPGLTexture depthStencilTex, fogTex, normalTex;
+		PPGLRenderBuffer multisampleBuf, depthStencilBuf, fogBuf, normalBuf;
+		PPGLFrameBuffer fb, dataFB;
+	};
+	void DeleteSceneSet(SceneSet &set);
+	bool MakeOtherScene(bool sceneData);
+	void SwapSceneSets();
 	void ClearPipeline();
 	void ClearEyeBuffers();
 	void ClearShadowMap();
@@ -302,6 +324,7 @@ private:
 	PPGLFrameBuffer CreateFrameBuffer(const char *name, PPGLRenderBuffer color0, PPGLRenderBuffer color1, PPGLRenderBuffer color2, PPGLRenderBuffer depthstencil);
 	PPGLFrameBuffer CreateDepthFrameBuffer(const char *name, PPGLTexture depthstencil);
 	PPGLFrameBuffer CreateFrameBufferRTT(const char *name, PPGLTexture colorbuffer, PPGLRenderBuffer depthstencil, int samples);
+	PPGLFrameBuffer CreateFrameBufferRTT(const char *name, PPGLTexture colorbuffer0, PPGLTexture colorbuffer1, PPGLTexture colorbuffer2, PPGLTexture depthstencil, int samples);
 	PPGLRenderBuffer CreateRenderBufferRTT(const char *name, GLuint format, int width, int height, int samples);
 	bool CheckFrameBufferCompleteness();
 	void ClearFrameBuffer(bool stencil, bool depth);
@@ -337,9 +360,18 @@ private:
 	PPGLFrameBuffer mSceneFB;
 	PPGLFrameBuffer mSceneDataFB;
 	bool mSceneUsesTextures = false;
-	// GLES without MSAA: the scene frame buffer draws into pipeline texture 0 itself and is used
+	// GLES without MSAA: the scene frame buffer draws into pipeline texture mScenePipe itself and is used
 	// for everything drawn into that texture afterwards (BindCurrentFB).
 	bool mSceneSharesPipeline = false;
+	// The pipeline texture the scene's color is in: the scene frame buffers' color attachment (without MSAA, with
+	// render-to-texture MSAA), else what it is resolved into (always 0 then). A restart of the scene
+	// (BindSceneRestartFB) takes the other one.
+	int mScenePipe = 0;
+	// the second set of scene targets, made at the first restart of the scene; its frame buffers draw into pipeline
+	// texture 1 - mScenePipe
+	SceneSet mOtherScene;
+	bool mOtherSceneData = false;	// it has its fog and normals (the G-buffer went on in it)
+	bool mSceneSetsSwapped = false;
 
 	void BindWindow();
 	bool mWindowFrame = false;

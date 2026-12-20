@@ -291,14 +291,18 @@ void FGLRenderer::AmbientOccludeScene(float m5, bool gbufferDone)
 	int sceneWidth = mBuffers->GetSceneWidth();
 	int sceneHeight = mBuffers->GetSceneHeight();
 
-	// GLES: multisampled G-buffer attachments are resolved into textures first.
-	mBuffers->ResolveSceneData();
 	FGLPostProcessState savedState;
 	GLPPRenderState renderstate(mBuffers);
 	renderstate.KeepSceneDepth = true;	// the scene goes on
 	// nothing reads the scene once it is finished: the occluded scene and its depth into the window, the rest of it there
 	renderstate.FinalOutputToWindow = gbufferDone && mWindowTailWanted && mBuffers == mScreenBuffers && mBuffers->GetSceneSamples() <= 1
 		&& hw_postprocess.EndsWithSSAO(&renderstate);
+	// else on a tiler into the scene's second set of targets, where the scene goes on
+	renderstate.RestartScene = !renderstate.FinalOutputToWindow && renderstate.TilePasses && mBuffers->CanRestartScene(screen->stencilValue, !gbufferDone);
+	renderstate.RestartSceneData = !gbufferDone;
+	// GLES: multisampled G-buffer attachments are resolved into textures first (the whole of them: the scissor test is
+	// off now), with the stencil of a portal's scene for its restart
+	mBuffers->ResolveSceneData(renderstate.RestartScene && screen->stencilValue > 0);
 	hw_postprocess.ssao.Render(&renderstate, m5, sceneWidth, sceneHeight);
 }
 

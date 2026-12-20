@@ -50,6 +50,7 @@ struct RenderContext
 	bool colorbuffer32f;	// R32F/RG32F/RGBA32F are color-renderable (EXT_color_buffer_float)
 	int msrtt;				// multisampled render-to-texture: 0 none, 1 EXT, 2 IMG
 	int msrttMaxSamples;
+	bool msrtt2;			// EXT_multisampled_render_to_texture2: every color attachment and depth stencil textures too
 	void *pFramebufferTexture2DMultisample;	// glFramebufferTexture2DMultisample{EXT,IMG}
 	void *pRenderbufferStorageMultisampleRTT;	// glRenderbufferStorageMultisample{EXT,IMG} (the RTT-compatible one)
 	int msaaMaxSamples;		// multisampled renderbuffers: highest count every scene format supports

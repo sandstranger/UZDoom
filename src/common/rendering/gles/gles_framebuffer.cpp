@@ -49,6 +49,9 @@
 #include "flatvertices.h"
 #include "hw_cvars.h"
 #include "hw_batching.h"
+#include "hw_passtrace.h"
+
+void *gl_GetESProcAddress(const char *name);	// gl_interface.cpp
 #include "hw_programcache.h"
 #include "selaco.h"
 #include "hw_shadowmap_texpath.h"
@@ -339,6 +342,24 @@ void OpenGLFrameBuffer::Swap()
 		else ((DISCARDFB)gles.pDiscardFramebuffer)(GL_FRAMEBUFFER, 2, attachments);
 	}
 #endif
+	// gl_passtrace: the render passes a tiler runs for the frame (hw_passtrace.h), hooked and unhooked between frames
+	if (gles.esVersion > 0)
+	{
+		if (PassTrace::Installed()) PassTrace::EndFrame();
+		if (PassTrace::Wanted() != PassTrace::Installed())
+		{
+			if (PassTrace::Installed()) PassTrace::Unhook();
+			else
+			{
+				PassTrace::Begin(gl_GetESProcAddress);
+				PassTrace::HookLoader();
+				PassTrace::Hook("glFramebufferTexture2DMultisampleEXT", &gles.pFramebufferTexture2DMultisample);
+				PassTrace::Hook("glDiscardFramebufferEXT", &gles.pDiscardFramebuffer);
+				PassTrace::Hook("glMultiDrawArraysIndirectEXT", &gles.pMultiDrawArraysIndirect);
+				PassTrace::Hook("glMultiDrawElementsIndirectEXT", &gles.pMultiDrawElementsIndirect);
+			}
+		}
+	}
 
 	Finish.Reset();
 	Finish.Clock();
