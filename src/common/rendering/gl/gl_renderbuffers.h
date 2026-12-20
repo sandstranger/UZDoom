@@ -234,6 +234,15 @@ public:
 	// at the start of a scene (OpenGLFrameBuffer::SetSceneRenderTarget): back to the first set
 	void StartScene();
 
+	// The render pass of the current pipeline image goes on (no other frame buffer was bound since it was drawn): a
+	// map drawn in place over it continues that pass (GLPPRenderState::MapInPlace). After the exposure's passes, a
+	// copy, a resolve, it would load the image back: the map takes its own pass then.
+	bool ImagePassOpen() const { return mImagePassOpen; }
+	void SetImagePassOpen(bool open) { mImagePassOpen = open; }
+	// the current image is the scene's multisampled render-to-texture frame buffer: a map in place would read and map
+	// every sample by itself
+	bool CurrentFBMultisampled() const { return !mWindowFrame && mCurrentPipelineTexture == mScenePipe && mSceneSharesPipeline && mMSAAMode == MSAA_RenderToTexture; }
+
 	// MSAA without multisample textures (GLES 3.0): the multisampled G-buffer is resolved into
 	// single-sampled textures before SSAO reads it.
 	void ResolveSceneData(bool stencil = false);
@@ -372,6 +381,8 @@ private:
 	SceneSet mOtherScene;
 	bool mOtherSceneData = false;	// it has its fog and normals (the G-buffer went on in it)
 	bool mSceneSetsSwapped = false;
+	bool mImagePassOpen = false;
+	bool mSceneBoundData = false;	// BindSceneFB's last bind was the G-buffer's frame buffer
 
 	void BindWindow();
 	bool mWindowFrame = false;

@@ -581,6 +581,7 @@ static bool UseMSRTT()
 
 	void FGLRenderBuffers::BindReadableFB()
 	{
+		mImagePassOpen = false;	// (copied from: the copy ends the pass)
 		const GLuint fb = ReadableFB();
 		rtStatsGLES.fboBinds++;
 		glBindFramebuffer(GL_FRAMEBUFFER, fb);
@@ -1065,7 +1066,8 @@ static bool UseMSRTT()
 	//==========================================================================
 
 	void FGLRenderBuffers::BindSceneFB(bool sceneData)
-	{
+	{		mImagePassOpen = true;	// the scene's pass (the window's in a window frame), where the post process starts
+
 		rtStatsGLES.fboBinds++;
 		if (mWindowFrame)
 		{
@@ -1318,8 +1320,9 @@ static bool UseMSRTT()
 
 	bool GLPPRenderState::MapInPlace(PPPixelMap map, const ColormapUniforms *colormap, PPTexture *palette)
 	{
-		// every sample would be read and mapped by itself: the effect's own pass reads the resolved image
-		if (buffers->CurrentFBMultisampled()) return false;
+		// every sample would be read and mapped by itself, or the image's pass ended (FGLRenderBuffers::ImagePassOpen):
+		// the effect's own pass reads the image
+		if (buffers->CurrentFBMultisampled() || !buffers->ImagePassOpen()) return false;
 
 		FGLPostProcessState savedState;
 		if (!tilePixelMaps.Use(map, gles.framebufferFetch))
@@ -1489,6 +1492,8 @@ static bool UseMSRTT()
 		// Advance to next PP texture if our output was sent there
 		if (Output.Type == PPTextureType::NextPipelineTexture)
 			buffers->NextTexture();
+		// what goes on in the current image's pass (MapInPlace): a pass into another target ends it
+		buffers->SetImagePassOpen(Output.Type != PPTextureType::PPTexture);
 
 		glViewport(screen->mScreenViewport.left, screen->mScreenViewport.top, screen->mScreenViewport.width, screen->mScreenViewport.height);
 	}
@@ -1496,6 +1501,7 @@ static bool UseMSRTT()
 	// The custom shaders' last input: a copy of the current image
 	void GLPPRenderState::CopyToTexture(PPTexture *dst)
 	{
+		buffers->SetImagePassOpen(false);	// (the copy ends the image's pass)
 		PPGLTextureBackend *backend = GetGLTexture(dst);
 
 		GLint fb = 0, activeTex = 0, textureBinding = 0;

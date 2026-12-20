@@ -223,6 +223,11 @@ public:
 	void SetWindowFrame(bool on) { mWindowFrame = on; mWindowClearPending = on; }
 	bool WindowFrame() const { return mWindowFrame; }
 	int GetSceneSamples() const { return mSceneSamples; }
+	// The render pass of the current image goes on (no other frame buffer was bound since it was drawn): a map drawn
+	// in place over it continues that pass (GLPPRenderState::MapInPlace). After the exposure's passes or a copy it
+	// would load the image back: the map takes its own pass then.
+	bool ImagePassOpen() const { return mImagePassOpen; }
+	void SetImagePassOpen(bool open) { mImagePassOpen = open; }
 	// what BindCurrentFB draws into has more than a sample a pixel
 	bool CurrentFBMultisampled() const { return !mWindowFrame && mCurrentPipelineTexture == 0 && mSceneFBCurrent && mMSAAMode != MSAA_None; }
 
@@ -318,6 +323,7 @@ private:
 	uint64_t mPipelineDepthLastUse = 0;			// GLESRenderTargetPool::Frame()
 	int mCurrentPipelineTexture = 0;
 	bool mSceneFBCurrent = true;
+	bool mImagePassOpen = false;
 
 	void BindWindow();
 	bool mWindowFrame = false;

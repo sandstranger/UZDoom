@@ -803,11 +803,14 @@ void FGLRenderBuffers::ClearFrameBuffer(bool stencil, bool depth)
 
 void FGLRenderBuffers::BlitSceneToTexture()
 {
+	mImagePassOpen = true;	// a window frame: the window's pass
 	if (mWindowFrame) return;	// the scene is in the window: the pipeline keeps its last image
 	mCurrentPipelineTexture = mScenePipe;
 
 	if (mSceneSamples <= 1 || mMSAAMode == MSAA_RenderToTexture)
 	{
+		// the scene's pass goes on in the image (BindCurrentFB), unless it ended in the G-buffer's frame buffer
+		mImagePassOpen = mSceneSharesPipeline && !mSceneBoundData;
 		// The scene depth is not read after the scene pass (single-sampled: the pipeline continues
 		// on its own depth buffer; render-to-texture: the color was resolved inline and the
 		// multisampled depth is undefined anyway). Don't let a tiler write it back.
@@ -823,6 +826,7 @@ void FGLRenderBuffers::BlitSceneToTexture()
 	}
 
 	rtStatsGL.resolves++;
+	mImagePassOpen = false;	// the image comes from a blit
 	glBindFramebuffer(GL_READ_FRAMEBUFFER, mSceneFB.handle);
 	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, mPipelineFB[mCurrentPipelineTexture].handle);
 	glBlitFramebuffer(0, 0, mWidth, mHeight, 0, 0, mWidth, mHeight, GL_COLOR_BUFFER_BIT, GL_NEAREST);
@@ -1092,6 +1096,7 @@ void FGLRenderBuffers::BindSceneFB(bool sceneData)
 		BindWindow();	// (no SSAO in a window frame: no scene data)
 		return;
 	}
+	mSceneBoundData = sceneData;
 	glBindFramebuffer(GL_FRAMEBUFFER, sceneData ? mSceneDataFB.handle : mSceneFB.handle);
 }
 
@@ -1635,6 +1640,7 @@ void FGLRenderBuffers::BindWindow()
 void FGLRenderBuffers::BindImageFB()
 {
 	rtStatsGL.fboBinds++;
+	mImagePassOpen = false;	// (copied from: the copy ends the pass)
 	if (mCurrentPipelineTexture == mScenePipe && mSceneSharesPipeline && mSceneFB && mMSAAMode != MSAA_RenderToTexture)
 		glBindFramebuffer(GL_FRAMEBUFFER, mSceneFB.handle);
 	else
@@ -1766,6 +1772,10 @@ void GLPPRenderState::ClearMaps()
 
 bool GLPPRenderState::MapInPlace(PPPixelMap map, const ColormapUniforms *colormap, PPTexture *palette)
 {
+	// the image's pass ended (FGLRenderBuffers::ImagePassOpen), or every sample would be read and mapped by itself:
+	// the effect's own pass reads the image
+	if (!buffers->ImagePassOpen() || buffers->CurrentFBMultisampled()) return false;
+
 	FGLPostProcessState savedState;
 	if (!tilePixelMaps.Use(map, gl.framebufferFetch))
 	{
@@ -1996,12 +2006,18 @@ void GLPPRenderState::Draw()
 		buffers->NextTexture();
 	if (restart)
 		buffers->EndSceneRestart(screen->stencilValue);
+	// what goes on in the current image's pass (MapInPlace): a pass into another target ends it
+	if (Output.Type == PPTextureType::CurrentPipelineTexture || Output.Type == PPTextureType::NextPipelineTexture || Output.Type == PPTextureType::SwapChain)
+		buffers->SetImagePassOpen(true);
+	else if (Output.Type == PPTextureType::PPTexture)
+		buffers->SetImagePassOpen(false);
 
 	glViewport(screen->mScreenViewport.left, screen->mScreenViewport.top, screen->mScreenViewport.width, screen->mScreenViewport.height);
 }
 
 void GLPPRenderState::CopyToTexture(PPTexture* dst)
 {
+	buffers->SetImagePassOpen(false);	// (the copy ends the image's pass)
 	PPGLTextureBackend* backend = GetGLTexture(dst);
 	GLuint dstTexture = backend->Tex.handle;
 
