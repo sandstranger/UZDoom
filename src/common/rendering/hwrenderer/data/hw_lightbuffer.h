@@ -32,6 +32,7 @@ class FLightBuffer
 	IDataBuffer* mBufferPipeline[HW_MAX_PIPELINE_BUFFERS];
 	int mPipelineNbr;
 	int mPipelinePos = 0;
+	int64_t mSlotFrame[HW_MAX_PIPELINE_BUFFERS] = {};	// the frame that last wrote each slot (HW_TakePipelineSlot)
 
 	bool mBufferType;
 	std::atomic<unsigned int> mIndex;

@@ -37,6 +37,7 @@
 FFlatVertexBuffer::FFlatVertexBuffer(int width, int height, int pipelineNbr):
 	mPipelineNbr(pipelineNbr)
 {
+	for (int n = 0; n < HW_MAX_PIPELINE_BUFFERS; n++) mFenceFrame[n] = -1;
 	vbo_shadowdata.Resize(NUM_RESERVED);
 
 	// the first quad is reserved for handling coordinates through uniforms.
@@ -112,6 +113,18 @@ FFlatVertexBuffer::FFlatVertexBuffer(int width, int height, int pipelineNbr):
 //
 //
 //==========================================================================
+
+void HW_TakePipelineSlot(int64_t &slotFrame)
+{
+	FFlatVertexBuffer *vertexData = screen != nullptr ? screen->mVertexData : nullptr;
+	if (vertexData == nullptr)
+	{
+		slotFrame = -1;
+		return;
+	}
+	if (slotFrame >= 0 && slotFrame < vertexData->FrameSerial()) vertexData->WaitForFrame(slotFrame);
+	slotFrame = vertexData->FrameSerial();
+}
 
 FFlatVertexBuffer::~FFlatVertexBuffer()
 {

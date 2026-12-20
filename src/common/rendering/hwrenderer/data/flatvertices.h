@@ -85,6 +85,12 @@ public:
 	int mPipelineNbr;
 	int mPipelinePos = 0;
 
+	// The frames as the pipeline counts them (one a swap: NextPipelineBuffer) and the frame whose fence each pipeline
+	// buffer holds (GPUDropSync before its swap; -1 once waited for). The light, bone and viewpoint buffers turn slots
+	// of their own and wait here for the frame that last wrote the slot they take (WaitForFrame, HW_TakePipelineSlot).
+	int64_t mFrameSerial = 0;
+	int64_t mFenceFrame[HW_MAX_PIPELINE_BUFFERS];
+
 	IVertexBuffer* mVertexBuffer;
 	IVertexBuffer *mVertexBufferPipeline[HW_MAX_PIPELINE_BUFFERS];
 	IIndexBuffer *mIndexBuffer;
@@ -147,6 +153,7 @@ public:
 
 	void NextPipelineBuffer()
 	{
+		mFrameSerial++;
 		mPipelinePos++;
 		mPipelinePos %= mPipelineNbr;
 
@@ -169,11 +176,32 @@ public:
 	void DropSync()
 	{
 		mVertexBuffer->GPUDropSync();
+		mFenceFrame[mPipelinePos] = mFrameSerial;
 	}
 
 	void WaitSync()
 	{
 		mVertexBuffer->GPUWaitSync();
+		mFenceFrame[mPipelinePos] = -1;
+	}
+
+	int64_t FrameSerial() const
+	{
+		return mFrameSerial;
+	}
+
+	// Until the GPU is done with 'frame' (and the frames before it): the fences of the pipeline buffers of those frames
+	// still pending. Their swaps sent them, the wait flushes nothing. The frame in progress has no fence yet.
+	void WaitForFrame(int64_t frame)
+	{
+		for (int n = 0; n < mPipelineNbr; n++)
+		{
+			if (mFenceFrame[n] >= 0 && mFenceFrame[n] <= frame)
+			{
+				mVertexBufferPipeline[n]->GPUWaitSync();
+				mFenceFrame[n] = -1;
+			}
+		}
 	}
 
 	// every pipeline buffer's last frame done on the GPU: their fences went out with those frames' swaps, waiting on
@@ -183,6 +211,7 @@ public:
 		for (int n = 0; n < mPipelineNbr; n++)
 		{
 			mVertexBufferPipeline[n]->GPUWaitSync();
+			mFenceFrame[n] = -1;
 		}
 	}
 
@@ -191,5 +220,11 @@ public:
 		return mPipelinePos;
 	}
 };
+
+// A light, bone or viewpoint buffer takes the slot whose frame is 'slotFrame' (the frame that last wrote it, -1 for
+// none) for the frame in progress: waits for that frame when the GPU may still read it, then marks the slot with the
+// frame in progress. They turn a slot each Clear: once a frame the slot's frame is done (the swap waited for it), a
+// second Clear in a frame (a save picture, the lightmap slices) would otherwise take a slot a frame still in flight reads.
+void HW_TakePipelineSlot(int64_t &slotFrame);
 
 #endif

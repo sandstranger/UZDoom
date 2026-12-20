@@ -461,14 +461,21 @@ void GLBuffer::Resize(size_t newsize)
 	}
 }
 
+// Until the GPU is done with the frame that last drew from this pipeline buffer: the buffer is written right after,
+// through a persistent mapping or an unsynchronized one, and the light, bone and viewpoint data of that frame turn with
+// it. The old wait gave up after 16 + 50 ms, deleted the fence and let the CPU overwrite what a slow frame (a level
+// start, a heavy view) still read. No flush: GPUDropSync comes right before the swap, which sends the fence; after a
+// second of waiting the flush flag goes on all the same, so a fence that somehow missed its swap can't hang the game.
 void GLBuffer::GPUWaitSync()
 {
 	if (mGLSync != nullptr)
 	{
-        const GLenum status = glClientWaitSync(mGLSync, 0, 1000 * 1000 * 16);
-        if (status == GL_TIMEOUT_EXPIRED) {
-            glClientWaitSync(mGLSync, 0, 1000 * 1000 * 50);
-        }
+		for (int step = 0;; step++)
+		{
+			const GLenum status = glClientWaitSync(mGLSync, step < 20 ? 0 : GL_SYNC_FLUSH_COMMANDS_BIT, 50 * 1000 * 1000);
+			if (status != GL_TIMEOUT_EXPIRED) break;	// signalled, or GL_WAIT_FAILED: the context is gone
+			if (step == 20) Printf(TEXTCOLOR_YELLOW "GPUWaitSync: a frame is still on the GPU after a second, waiting on\n");
+		}
 		glDeleteSync(mGLSync);
 		mGLSync = nullptr;
 	}

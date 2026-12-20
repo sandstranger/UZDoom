@@ -342,15 +342,19 @@ void GLBuffer::GPUDropSync()
 	}
 }
 
+// Until the GPU is done with the frame that last drew from this pipeline buffer: it is mapped unsynchronized and
+// rewritten right after (the light, bone and viewpoint data of that frame turn with it). The old wait gave up after
+// 50 ms and the CPU overwrote what a slow frame still read. No flush: GPUDropSync comes right before the swap, which
+// sends the fence; after a second the flush flag goes on all the same, so a fence that missed its swap can't hang.
 void GLBuffer::GPUWaitSync()
 {
 	if (gles.syncObjects && gles.useMappedBuffers && mGLSync)
 	{
-		GLenum status = glClientWaitSync(mGLSync, 0, 1000 * 1000 * 50); // Wait for a max of 50ms...
-
-		if (status != GL_ALREADY_SIGNALED && status != GL_CONDITION_SATISFIED)
+		for (int step = 0;; step++)
 		{
-			//Printf("Error on glClientWaitSync: %d\n", status);
+			const GLenum status = glClientWaitSync(mGLSync, step < 20 ? 0 : GL_SYNC_FLUSH_COMMANDS_BIT, 50 * 1000 * 1000);
+			if (status != GL_TIMEOUT_EXPIRED) break;	// signalled, or GL_WAIT_FAILED: the context is gone
+			if (step == 20) Printf(TEXTCOLOR_YELLOW "GPUWaitSync: a frame is still on the GPU after a second, waiting on\n");
 		}
 
 		glDeleteSync(mGLSync);

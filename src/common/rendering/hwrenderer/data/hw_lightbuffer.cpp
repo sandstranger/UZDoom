@@ -16,6 +16,7 @@
 */
 
 #include "hw_lightbuffer.h"
+#include "flatvertices.h"	// HW_TakePipelineSlot
 #include "hw_dynlightdata.h"
 #include "shaderuniforms.h"
 #include "c_cvars.h"
@@ -75,6 +76,7 @@ void FLightBuffer::Clear()
 
 	mPipelinePos++;
 	mPipelinePos %= mPipelineNbr;
+	HW_TakePipelineSlot(mSlotFrame[mPipelinePos]);
 
 	mBuffer = mBufferPipeline[mPipelinePos];
 }

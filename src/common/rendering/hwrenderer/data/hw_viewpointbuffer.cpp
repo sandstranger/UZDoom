@@ -19,6 +19,7 @@
 #include "hw_viewpointuniforms.h"
 #include "hw_renderstate.h"
 #include "hw_viewpointbuffer.h"
+#include "flatvertices.h"	// HW_TakePipelineSlot
 #include "hw_cvars.h"
 
 static const int INITIAL_BUFFER_SIZE = 100;	// 100 viewpoints per frame should nearly always be enough
@@ -139,6 +140,8 @@ void HWViewpointBuffer::Clear()
 		mPipelinePos++;
 		mPipelinePos %= mPipelineNbr;
 	}
+	// (also a slot kept: this frame writes it too)
+	HW_TakePipelineSlot(mSlotFrame[mPipelinePos]);
 
 	mBuffer = mBufferPipeline[mPipelinePos];
 }

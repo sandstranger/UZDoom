@@ -16,6 +16,7 @@
 */
 
 #include "hw_bonebuffer.h"
+#include "flatvertices.h"	// HW_TakePipelineSlot
 #include "hw_dynlightdata.h"
 #include "shaderuniforms.h"
 
@@ -63,6 +64,7 @@ void BoneBuffer::Clear()
 
 	mPipelinePos++;
 	mPipelinePos %= mPipelineNbr;
+	HW_TakePipelineSlot(mSlotFrame[mPipelinePos]);
 
 	mBuffer = mBufferPipeline[mPipelinePos];
 }
