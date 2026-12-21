@@ -77,6 +77,8 @@ namespace
 		std::string worstText;	// the passes of the frame with the most loads
 		int worstLoads = -1;
 		std::string lastText;
+		std::string mostText;	// the passes of the first frame with the most passes
+		int mostPasses = -1;
 	} window;
 	int lastReportedPasses = -1;
 
@@ -423,6 +425,8 @@ namespace
 		Printf("%s\n", line.GetChars());
 		if (w.maxLoads > 0)
 			Printf("the passes of the frame with the most LOADs:\n%s", w.worstText.c_str());
+		else if (w.maxPasses != w.minPasses)	// what the frames with a pass more than the others draw
+			Printf("the passes of the frame with the most passes (%d, others %d):\n%s", w.maxPasses, w.minPasses, w.mostText.c_str());
 		else if (w.maxPasses != lastReportedPasses)
 			Printf("the passes of a frame:\n%s", w.lastText.c_str());
 		lastReportedPasses = w.maxPasses;
@@ -512,6 +516,11 @@ namespace PassTrace
 			w.worstText = frameText;
 		}
 		w.lastText = frameText;
+		if (framePasses > w.mostPasses)
+		{
+			w.mostPasses = framePasses;
+			w.mostText = frameText;
+		}
 		if (w.frames >= gl_passtrace)
 		{
 			Report();
