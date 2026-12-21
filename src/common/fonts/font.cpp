@@ -1255,27 +1255,6 @@ void FFont::RecordAllTextureColors(uint32_t *usedcolors)
 
 //==========================================================================
 //
-// compare
-//
-// Used for sorting colors by brightness.
-//
-//==========================================================================
-
-static int compare (const void *arg1, const void *arg2)
-{
-	if (RPART(GPalette.BaseColors[*((uint8_t *)arg1)]) * 299 +
-		GPART(GPalette.BaseColors[*((uint8_t *)arg1)]) * 587 +
-		BPART(GPalette.BaseColors[*((uint8_t *)arg1)]) * 114  <
-		RPART(GPalette.BaseColors[*((uint8_t *)arg2)]) * 299 +
-		GPART(GPalette.BaseColors[*((uint8_t *)arg2)]) * 587 +
-		BPART(GPalette.BaseColors[*((uint8_t *)arg2)]) * 114)
-		return -1;
-	else
-		return 1;
-}
-
-//==========================================================================
-//
 // FFont :: GetLuminosity
 //
 //==========================================================================
@@ -1586,7 +1565,7 @@ bool FFont::CanPrint(const uint8_t *string) const
 		std::u32string utf32String;
 		utf32String.resize(
 			simdutf::utf32_length_from_utf8(stripped.GetChars(), std::char_traits<char>::length(stripped.GetChars())), '\0');
-		simdutf::convert_utf8_to_utf32(stripped.GetChars(), std::char_traits<char>::length(stripped.GetChars()),
+		std::ignore = simdutf::convert_utf8_to_utf32(stripped.GetChars(), std::char_traits<char>::length(stripped.GetChars()),
 		                               utf32String.data());
 		for (auto c : utf32String)
 		{
@@ -1654,7 +1633,7 @@ int FFont::StringWidth(const uint8_t* string, int spacing) const
                 simdutf::utf32_length_from_utf8(utf8String, length),
                 U'\0');
 
-        simdutf::convert_utf8_to_utf32(
+        std::ignore = simdutf::convert_utf8_to_utf32(
                 utf8String,
                 length,
                 utf32String.data());

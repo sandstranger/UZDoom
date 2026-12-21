@@ -373,7 +373,7 @@ void Net_ClearBuffers()
 	for (unsigned int i = 0; i < MAXPLAYERS; ++i)
 	{
 		playeringame[i] = false;
-		players[i].waiting = players[i].inconsistant = false;
+		players[i].waiting = (players[i].inconsistant = false);
 
 		auto& state = ClientStates[i];
 		state.AverageLatency = state.CurrentLatency = 0u;
@@ -706,6 +706,7 @@ static bool HGetPacket()
 	return true;
 }
 
+#if 0
 static void ClientConnecting(int client)
 {
 	if (consoleplayer != Net_Arbitrator)
@@ -713,6 +714,7 @@ static void ClientConnecting(int client)
 
 	// TODO: Eventually...
 }
+#endif
 
 static void DisconnectClient(int clientNum)
 {
@@ -1527,7 +1529,7 @@ void NetUpdate(int tics)
 		// If player count is < 8, scale the number of commands by 1 per every 1 less player.
 		// If player count is < 4, scale the number of commands by 4 per every 1 less player.
 		constexpr size_t MaxTicsPerPacket = 2u;
-		if (players > 1u)
+		if (players > 1)
 		{
 			maxCommands = MaxTicsPerPacket;
 			if (players >= MaxPlayersPerPacket / 2 && players < MaxPlayersPerPacket)
@@ -1959,7 +1961,7 @@ bool D_CheckNetGame()
 	for (auto client : NetworkClients)
 		playeringame[client] = true;
 
-	if (MaxClients > 1u)
+	if (MaxClients > 1)
 	{
 		Printf("Player %d of %d\n", consoleplayer + 1, MaxClients);
 	}
@@ -3238,7 +3240,7 @@ void Net_SkipCommand(int cmd, TArrayView<uint8_t>& stream)
 
 		case DEM_ZSC_CMD:
 			skip = strlen((char*)(stream.Data())) + 1;
-			skip += (stream[skip] << 8) | (stream[skip + 1]) + 2;
+			skip += (stream[skip] << 8) | ((stream[skip + 1]) + 2);
 			break;
 
 		case DEM_SUMMON2:
@@ -3547,7 +3549,7 @@ CCMD(muteall)
 		return;
 	}
 
-	for (int i = 0; i < MAXPLAYERS; ++i)
+	for (int i = 0; i < SMAXPLAYERS; ++i)
 	{
 		if (playeringame[i] && i != consoleplayer)
 			MutedClients |= (uint64_t)1u << i;

@@ -194,7 +194,7 @@ bool IsPortable()
 FString GetKnownFolder(int shell_folder, REFKNOWNFOLDERID known_folder, bool create, bool isFatal = true)
 {
 	PWSTR wpath;
-	if (FAILED(SHGetKnownFolderPath(known_folder, create ? KF_FLAG_CREATE : 0, NULL, &wpath)))
+	if (FAILED(SHGetKnownFolderPath(known_folder, create ? (unsigned)KF_FLAG_CREATE : 0, NULL, &wpath)))
 	{
 		// This should never be triggered unless the OS was compromised
 		if (isFatal) {

@@ -50,7 +50,7 @@ private:
 	GLboolean depthEnabled;
 	GLboolean cullFaceEnabled;
 	GLboolean stencilEnabled;
-	GLboolean multisampleEnabled;
+	[[maybe_unused]] GLboolean multisampleEnabled;
 	GLint currentProgram;
 	GLint blendEquationRgb;
 	GLint blendEquationAlpha;

@@ -129,7 +129,7 @@ public:
 	virtual void CallWake();
 
 	void Serialize(FSerializer &arc) override;
-	size_t PropagateMark();
+	size_t PropagateMark() override;
 
 	void ChangeStatNum (int statnum);
 	inline int GetStatNum() const { return _statNum; }

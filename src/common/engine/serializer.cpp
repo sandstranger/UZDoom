@@ -1818,7 +1818,6 @@ Dictionary *DictionaryFromString(const FString &string)
 	if (doc.GetType() != rapidjson::Type::kObjectType)
 	{
 		I_Error("Dictionary is expected to be a JSON object.");
-		return dict;
 	}
 
 	for (auto i = doc.MemberBegin(); i != doc.MemberEnd(); ++i)
@@ -1826,7 +1825,6 @@ Dictionary *DictionaryFromString(const FString &string)
 		if (i->value.GetType() != rapidjson::Type::kStringType)
 		{
 			I_Error("Dictionary value is expected to be a JSON string.");
-			return dict;
 		}
 
 		dict->Map.Insert(i->name.GetString(), i->value.GetString());

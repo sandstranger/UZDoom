@@ -27,7 +27,14 @@
 #include "tarray.h"
 #include "zstring.h"
 
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4702)
+#endif
 #include "absl/container/flat_hash_map.h"
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 
 // (int based: FName passes any name index through it - converted to an enum without a fixed type, the indexes of the
 // names made at run time were out of its range, undefined behaviour)

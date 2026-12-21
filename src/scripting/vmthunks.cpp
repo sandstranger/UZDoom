@@ -1604,7 +1604,6 @@ DEFINE_ACTION_FUNCTION_NATIVE(_Sector, SetXOffset, SetXOffset)
 	 PARAM_SELF_STRUCT_PROLOGUE(side_t);
 	 PARAM_INT(tier);
 	 ACTION_RETURN_INT(GetSideAdditiveColor(self, tier));
-	 return 0;
  }
 
  static void SetSideAdditiveColor(side_t *self, int tier, int color)
@@ -1986,7 +1985,6 @@ DEFINE_ACTION_FUNCTION_NATIVE(FWeaponSlots, GetWeapon, GetWeapon)
 	PARAM_INT(slot);
 	PARAM_INT(index);
 	ACTION_RETURN_POINTER(self->GetWeapon(slot, index));
-	return 1;
 }
 
 static int SlotSize(FWeaponSlots *self, int slot)
@@ -1999,7 +1997,6 @@ DEFINE_ACTION_FUNCTION_NATIVE(FWeaponSlots, SlotSize, SlotSize)
 	PARAM_SELF_STRUCT_PROLOGUE(FWeaponSlots);
 	PARAM_INT(slot);
 	ACTION_RETURN_INT(self->SlotSize(slot));
-	return 1;
 }
 
 DEFINE_ACTION_FUNCTION_NATIVE(FWeaponSlots, SetupWeaponSlots, FWeaponSlots::SetupWeaponSlots)
@@ -2677,12 +2674,10 @@ static DThinker* CreateThinker(FLevelLocals* self, PClass* type, int statnum)
 	if (type->IsDescendantOf(NAME_Actor))
 	{
 		ThrowAbortException(X_OTHER, "Actors cannot be created from this function");
-		return nullptr;
 	}
-	else if (type->IsDescendantOf(NAME_VisualThinker))
+	if (type->IsDescendantOf(NAME_VisualThinker))
 	{
 		ThrowAbortException(X_OTHER, "VisualThinkers cannot be created from this function");
-		return nullptr;
 	}
 
 	return self->CreateThinker(type, statnum);
@@ -2702,12 +2697,10 @@ static DThinker* CreateClientSideThinker(FLevelLocals* self, PClass* type, int s
 	if (type->IsDescendantOf(NAME_Actor))
 	{
 		ThrowAbortException(X_OTHER, "Actors cannot be created from this function");
-		return nullptr;
 	}
-	else if (type->IsDescendantOf(NAME_VisualThinker))
+	if (type->IsDescendantOf(NAME_VisualThinker))
 	{
 		ThrowAbortException(X_OTHER, "VisualThinkers cannot be created from this function");
-		return nullptr;
 	}
 
 	return self->CreateClientSideThinker(type, statnum);

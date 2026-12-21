@@ -13,12 +13,7 @@ else()
 	endif()
 endif()
 
-set(ZVULKAN_SOURCES
-	src/vulkanbuilders.cpp
-	src/vulkandevice.cpp
-	src/vulkaninstance.cpp
-	src/vulkansurface.cpp
-	src/vulkanswapchain.cpp
+set(ZVULKAN_THIRDPARTY_SOURCES
 	src/vk_mem_alloc/vk_mem_alloc.cpp
 	src/vk_mem_alloc/vk_mem_alloc.natvis
 	src/volk/volk.c
@@ -85,7 +80,6 @@ set(ZVULKAN_SOURCES
 	src/glslang/glslang/Include/intermediate.h
 	src/glslang/glslang/Include/SpirvIntrinsics.h
 	src/glslang/glslang/Include/build_info.h
-	src/glslang/glslang/OSDependent/osinclude.h
 	src/glslang/spirv/Logger.h
 	src/glslang/spirv/GlslangToSpv.cpp
 	src/glslang/spirv/GLSL.ext.EXT.h
@@ -111,6 +105,21 @@ set(ZVULKAN_SOURCES
 	src/glslang/spirv/NonSemanticDebugPrintf.h
 )
 
+if(WIN32)
+	list(APPEND ZVULKAN_THIRDPARTY_SOURCES src/glslang/glslang/OSDependent/Windows/ossource.cpp )
+else()
+	list(APPEND ZVULKAN_THIRDPARTY_SOURCES src/glslang/glslang/OSDependent/Unix/ossource.cpp )
+endif()
+
+set(ZVULKAN_SOURCES
+	src/vulkanbuilders.cpp
+	src/vulkandevice.cpp
+	src/vulkaninstance.cpp
+	src/vulkansurface.cpp
+	src/vulkanswapchain.cpp
+	${ZVULKAN_THIRDPARTY_SOURCES}
+)
+
 set(ZVULKAN_INCLUDES
 	include/zvulkan/vulkanbuilders.h
 	include/zvulkan/vulkancompatibledevice.h
@@ -121,14 +130,6 @@ set(ZVULKAN_INCLUDES
 	include/zvulkan/vulkanswapchain.h
 	include/zvulkan/volk/volk.h
 	include/zvulkan/vk_mem_alloc/vk_mem_alloc.h
-)
-
-set(ZVULKAN_WIN32_SOURCES
-	src/glslang/glslang/OSDependent/Windows/ossource.cpp
-)
-
-set(ZVULKAN_UNIX_SOURCES
-	src/glslang/glslang/OSDependent/Unix/ossource.cpp
 )
 
 set(VULKAN_INCLUDES
@@ -187,7 +188,6 @@ source_group("example" REGULAR_EXPRESSION "${CMAKE_CURRENT_SOURCE_DIR}/example/.
 include_directories(include include/zvulkan src)
 
 if(WIN32)
-	list(APPEND ZVULKAN_SOURCES ${ZVULKAN_WIN32_SOURCES})
 	add_definitions(-DUNICODE -D_UNICODE)
 else()
 	if(APPLE)
@@ -199,7 +199,6 @@ else()
 		list(APPEND ZVULKAN_LIBS ${CMAKE_DL_LIBS})
 	endif()
 
-	list(APPEND ZVULKAN_SOURCES ${ZVULKAN_UNIX_SOURCES})
 	add_definitions(-DUNIX -D_UNIX)
     if (NOT ANDROID)
     	add_link_options(-pthread)
@@ -220,6 +219,9 @@ set_target_properties(zvulkan PROPERTIES CXX_STANDARD 17)
 
 if(MSVC)
 	set_property(TARGET zvulkan PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+	set_source_files_properties(${ZVULKAN_THIRDPARTY_SOURCES} PROPERTIES COMPILE_OPTIONS "/WX-")
+else()
+	set_source_files_properties(${ZVULKAN_THIRDPARTY_SOURCES} PROPERTIES COMPILE_OPTIONS "-Wno-error")
 endif()
 
 option( BUILD_EXAMPLE "Build exmaple" OFF )
