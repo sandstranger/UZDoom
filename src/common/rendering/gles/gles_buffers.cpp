@@ -90,7 +90,12 @@ void GLBuffer::Bind()
 // copies them in (unsynchronized range mappings on GLES 3.0, which the pipeline
 // fences protect; glBufferSubData on GLES 2.0). The GPU storage grows with what
 // the frames use instead of being allocated at the full logical size, and
-// there is no per-buffer CPU copy.
+// there is no per-buffer CPU copy. The mappings do not depend on
+// gles_use_mapped_buffer (whole-buffer mappings, off): a portal's view writes
+// its vertices in the middle of the scene's render pass, and glBufferSubData
+// into the buffer that pass reads is a GPU copy that ends it under ANGLE (the
+// scene stored and loaded again, five times a frame with a mirror, a portal
+// and a sky box in view).
 //
 //===========================================================================
 
@@ -133,7 +138,7 @@ void GLBuffer::FlushStaged()
 		const size_t start = std::min(range.first, end);
 		const size_t size = std::min(range.second, end - start);
 		if (size == 0) continue;
-		void *p = gles.useMappedBuffers ? glMapBufferRange(mUseType, start, size, GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT) : nullptr;
+		void *p = gles.useMappedBuffers || gles.mapRanges ? glMapBufferRange(mUseType, start, size, GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT) : nullptr;
 		if (p)
 		{
 			memcpy(p, mStaging + start, size);

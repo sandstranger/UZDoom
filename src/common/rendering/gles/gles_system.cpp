@@ -370,6 +370,7 @@ namespace OpenGLESRenderer
 		gles.bgraTextures = CheckExtension("GL_EXT_texture_format_BGRA8888");
 		gles.textureSwizzle = core3;
 		gles.syncObjects = core3 && glFenceSync && glClientWaitSync && glDeleteSync;
+		gles.mapRanges = core3 && glMapBufferRange && glUnmapBuffer;
 		gles.bufferStorage = false;
 		gles.pBufferStorage = nullptr;
 		if (es3 && gles.syncObjects && glMapBufferRange && glFlushMappedBufferRange && CheckExtension("GL_EXT_buffer_storage"))

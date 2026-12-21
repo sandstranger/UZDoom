@@ -156,6 +156,7 @@ namespace OpenGLESRenderer
 		unsigned int vao;		// the vertex array object everything draws with (0 in a GLES 2.0 context)
 		bool textureSwizzle;	// GL_TEXTURE_SWIZZLE_* (GLES 3.0 / desktop GL 3.3)
 		bool syncObjects;		// glFenceSync & co (GLES 3.0 / desktop GL 3.2)
+		bool mapRanges;			// unsynchronized glMapBufferRange (GLES 3.0 / desktop GL 3.3): the staged vertex uploads (GLBuffer::FlushStaged)
 		bool bufferStorage;		// GL_EXT_buffer_storage, GLES 3.2 mode: persistent mappings (used non-coherent, explicitly flushed)
 		void *pBufferStorage;	// glBufferStorageEXT
 		bool integerAttribs;	// glVertexAttribIPointer (GLES 3.0 / desktop GL 3.0)
