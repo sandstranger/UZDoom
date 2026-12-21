@@ -365,6 +365,31 @@ void FGLRenderer::Flush()
 
 //-----------------------------------------------------------------------------
 //
+// A wipe's end screen: the frame's 2D and the screen stage of the mods' shaders into the pipeline, what Flush has
+// before its copy to the window. Not the copy: the wipe's first frame covers the window before any swap (on the
+// phone the frame a wipe started in presented twice, the second loading the window's depth/stencil). A window
+// frame (none: WipeStartScreen forced the frame target) and stereo flush.
+//
+//-----------------------------------------------------------------------------
+
+void FGLRenderer::FinishFrameInPipeline()
+{
+	if (VRMode::GetVRMode(true)->mEyeCount != 1 || mBuffers->WindowFrame())
+	{
+		Flush();
+		return;
+	}
+	mWindowTailWanted = false;
+	screen->Draw2D();
+	twod->Clear();
+	GLPPRenderState renderstate(mBuffers);
+	renderstate.FinalOutputToWindow = false;
+	hw_postprocess.customShaders.Run(&renderstate, "screen");
+	mBuffers->InvalidateBoundDepth();
+}
+
+//-----------------------------------------------------------------------------
+//
 // Gamma correct while copying to frame buffer
 //
 //-----------------------------------------------------------------------------

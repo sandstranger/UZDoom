@@ -105,12 +105,14 @@ public:
 	int WindowOutputWanted();
 	bool mWindowTailWanted = false;	// this frame's post process may end in the window (PPRenderState::FinalOutputToWindow)
 	bool mWindowBlurWanted = false;	// the menu's blur may
+	bool mNext2DCoversScreen = false;	// NextFrameCoversScreen: the next Draw2D clears its target first
 	bool mForceFrameTarget = false;	// the frame a wipe starts in: its end screen is read from the scene texture
 	int mFramesSinceTarget = 0;
 	unsigned int mFetchPresentProgram = 0;	// ColorMapWindowInPlace's
 	int mFetchPresentUniforms[5] = {};
 	bool mFetchPresentFailed = false;
 	void Flush();
+	void FinishFrameInPipeline();	// a wipe's end screen: Flush without the copy to the window
 	void BeginFrame();
 
 	bool StartOffscreen();

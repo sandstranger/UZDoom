@@ -317,6 +317,28 @@ void FGLRenderer::Flush()
 	CopyToBackbuffer(nullptr, true);
 }
 
+// A wipe's end screen: the frame's 2D and the screen stage of the mods' shaders into the scene texture, what Flush
+// has before its copy to the window. Not the copy: the wipe's first frame covers the window before any swap.
+void FGLRenderer::FinishFrameInPipeline()
+{
+	if (mBuffers->WindowFrame())
+	{
+		Flush();
+		return;
+	}
+	mWindowTailWanted = false;
+	screen->Draw2D();
+	twod->Clear();
+	if (UsePostProcess())
+	{
+		if (gl_RenderState.HasPendingBatches()) gl_RenderState.FlushBatches(BB_Immediate);
+		GLPPRenderState renderstate(mBuffers);
+		renderstate.FinalOutputToWindow = false;
+		hw_postprocess.customShaders.Run(&renderstate, "screen");
+	}
+	mBuffers->InvalidateSceneDepth();
+}
+
 //-----------------------------------------------------------------------------
 //
 // Gamma correct while copying to frame buffer

@@ -542,6 +542,7 @@ void PerformWipe(FTexture* startimg, FTexture* endimg, int wipe_type, bool stops
 			done = wiper->RunInterpolated(diff_frac);
 			if (overlaydrawer) overlaydrawer();
 			twod->End();
+			screen->NextFrameCoversScreen();	// (every wiper draws an opaque full screen image first)
 			screen->Update();
 			twod->OnFrameDone();
 		}
@@ -558,6 +559,7 @@ void PerformWipe(FTexture* startimg, FTexture* endimg, int wipe_type, bool stops
 			done = wiper->Run(1);
 			if (overlaydrawer) overlaydrawer();
 			twod->End();
+			screen->NextFrameCoversScreen();	// (every wiper draws an opaque full screen image first)
 			screen->Update();
 			twod->OnFrameDone();
 		}

@@ -275,6 +275,7 @@ public:
 
 	FTexture *WipeStartScreen() override;
 	FTexture *WipeEndScreen() override;
+	void NextFrameCoversScreen() override;
 
 	// Cache stats helpers
 	
