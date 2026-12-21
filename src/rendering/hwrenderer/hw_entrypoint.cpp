@@ -449,13 +449,18 @@ static bool HW_CanvasDrawCoversAll(const F2DDrawer &drawer, int width, int heigh
 	if (drawer.mData.Size() == 0) return false;
 	const auto &cmd = drawer.mData[0];
 	if (cmd.mTexture != nullptr || cmd.isSpecial != SpecialDrawCommand::NotSpecial || cmd.shape2DBufInfo != nullptr || cmd.stencilOn ||
-		cmd.mType != F2DDrawer::DrawTypeTriangles || cmd.mVertCount != 4 || cmd.mIndexCount != 6 || cmd.mFlags != 0 || cmd.mScreenFade != 1.f ||
+		cmd.mType != F2DDrawer::DrawTypeTriangles || cmd.mVertCount < 4 || cmd.mIndexCount < 6 || cmd.mFlags != 0 || cmd.mScreenFade != 1.f ||
 		cmd.mScissor[0] != 0 || cmd.mScissor[1] != 0 || cmd.mScissor[2] != 0 || cmd.mScissor[3] != 0)
 		return false;
 	if (!(cmd.mRenderStyle == LegacyRenderStyles[STYLE_Translucent]) && !(cmd.mRenderStyle == LegacyRenderStyles[STYLE_Normal]) &&
 		!(cmd.mRenderStyle == LegacyRenderStyles[STYLE_Source]))
 		return false;
-	if ((unsigned)cmd.mVertIndex + 4 > drawer.mVertices.Size()) return false;
+	if ((unsigned)cmd.mVertIndex + 4 > drawer.mVertices.Size() || (unsigned)cmd.mIndexIndex + 6 > drawer.mIndices.Size()) return false;
+	// its first primitive is AddColorOnlyQuad's box (compatible quads merge into one command: several ticks' clears in
+	// one frame after a load); what the command draws after it is over a canvas it has overwritten already
+	static const int quad[6] = { 0, 1, 2, 1, 3, 2 };
+	for (int i = 0; i < 6; i++)
+		if (drawer.mIndices[cmd.mIndexIndex + i] != cmd.mVertIndex + quad[i]) return false;
 	if (cmd.useTransform && (cmd.transform.Cells[0][1] != 0 || cmd.transform.Cells[1][0] != 0)) return false;	// turned: not a box
 	double minx = 1e30, miny = 1e30, maxx = -1e30, maxy = -1e30;
 	for (int i = 0; i < 4; i++)
@@ -470,7 +475,6 @@ static bool HW_CanvasDrawCoversAll(const F2DDrawer &drawer, int width, int heigh
 		}
 		minx = min(minx, x); maxx = max(maxx, x); miny = min(miny, y); maxy = max(maxy, y);
 	}
-	// (its four vertices are a box's corners: AddColorOnlyQuad)
 	return minx <= 0 && miny <= 0 && maxx >= width && maxy >= height;
 }
 
