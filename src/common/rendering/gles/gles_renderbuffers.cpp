@@ -417,6 +417,17 @@ static bool UseMSRTT()
 		int samples = V_MultisampleCount(gl_multisample, MultisampleLimit());
 
 		const bool resized = width != mWidth || height != mHeight;
+		// the pipeline texture (mSceneTex) of a render-to-texture scene drawn with one count of samples on the tile must
+		// not be attached with another (garbage under ANGLE after an MSAA change, see gl_renderbuffers.cpp): a new
+		// count makes it again, from a pool that gave up its free textures first
+		if (!resized && mWidth > 0 && samples != mSamples)
+		{
+			ClearScene();
+			ClearPipeline();
+			DeleteTexture(mSceneTex);
+			GLESRenderTargetPool::Trim(true);
+			CreatePipeline(width, height);
+		}
 		if (resized)
 		{
 			// the frame buffer references the old texture: release both before creating the new set

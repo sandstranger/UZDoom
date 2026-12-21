@@ -241,11 +241,23 @@ void FGLRenderBuffers::Setup(int width, int height, int sceneWidth, int sceneHei
 	glGetIntegerv(GL_TEXTURE_BINDING_2D, &textureBinding);
 
 	const bool resized = width != mWidth || height != mHeight;
-	if (resized)
+	// A texture of the scene's render pass drawn with one count of samples on the tile (render-to-texture: the pipeline
+	// texture, the G-buffer's textures) must not be attached with another: under ANGLE (the driver's
+	// VK_EXT_multisampled_render_to_single_sampled) that drew garbage over the whole scene after an MSAA change, as in
+	// DoomBFA (a05ac1cc) and PREY (7e6e2a4a6). Only the scene was made again for a new count, over the same pipeline
+	// texture, and the pool hands a texture out by its size and format. A new count makes the pipeline again too, the
+	// pool's free textures given up before, so nothing of the old set comes back.
+	const bool samplesChanged = !resized && mWidth > 0 && samples != mSamples && gl.esversion > 0;
+	if (resized || samplesChanged)
 	{
 		// Release the old set before the new one is created (the pool drops textures of the
 		// old size right away instead of keeping both sets alive).
 		ClearScene();
+		if (samplesChanged)
+		{
+			ClearPipeline();
+			GLRenderTargetPool::Trim(true);
+		}
 		CreatePipeline(width, height);
 		GLRenderTargetPool::Trim(true);
 	}
