@@ -184,6 +184,13 @@ unsigned int FHardwareTexture::CreateTexture(unsigned char * buffer, int w, int 
 			// the data is already in RGBA order (Selaco's lightmaps)
 			sourcetype = texformat = GL_RGBA;
 		}
+		else if (noData)
+		{
+			// Without data the texture is a copy (the wipe screens): RGBA like the frame buffers it is copied from, as
+			// the GL renderer has it. A copy into a BGRA_EXT texture is no GLES 3.0 copy, and ANGLE does it with a draw
+			// whose pass loads the whole target first (two full screen loads in the frame a wipe starts).
+			sourcetype = texformat = GL_RGBA;
+		}
 		else if (gles.bgraTextures)
 		{
 			sourcetype = texformat = GL_BGRA;
