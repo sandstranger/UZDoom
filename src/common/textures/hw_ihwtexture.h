@@ -60,6 +60,9 @@ public:
 	// whatever memory it got): a canvas drawn again with the same untextured commands into the texture carrying its
 	// mark already has those pixels (hw_entrypoint.cpp, HW_UpdateCanvases)
 	uint64_t canvasContentMark = 0;
+	// a camera or canvas view was rendered into it (RenderTextureView): before, it holds nothing defined, and the first
+	// view starts with a clear instead of loading it
+	bool viewContentWritten = false;
 
 	virtual HardwareState GetState(int texUnit = 0) { return hwState; }
 	virtual void SetHardwareState(HardwareState hws, int texUnit = 0) { hwState = hws; }

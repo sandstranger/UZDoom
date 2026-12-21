@@ -238,10 +238,33 @@ void OpenGLFrameBuffer::CopyScreenToBuffer(int width, int height, uint8_t* scr)
 //
 //===========================================================================
 
+// The first view into a canvas or camera texture: the texture holds nothing defined yet, so its pass starts with a
+// clear to transparent black (what drivers give a new texture) instead of loading it. Doom CE's three 1x1 shader canvases
+// loaded their new textures after every level start (the title loop's demos: 3 colour loads in the frame).
+static void ClearNewViewTexture(FCanvasTexture* tex)
+{
+	auto hw = tex->SystemTextures.GetHardwareTexture(0, 0);
+	if (!hw || hw->viewContentWritten) return;
+	hw->viewContentWritten = true;
+	GLboolean scissor, mask[4];
+	GLfloat color[4];
+	glGetBooleanv(GL_SCISSOR_TEST, &scissor);
+	glGetBooleanv(GL_COLOR_WRITEMASK, mask);
+	glGetFloatv(GL_COLOR_CLEAR_VALUE, color);
+	glDisable(GL_SCISSOR_TEST);
+	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+	glClearColor(0, 0, 0, 0);
+	glClear(GL_COLOR_BUFFER_BIT);
+	glClearColor(color[0], color[1], color[2], color[3]);
+	glColorMask(mask[0], mask[1], mask[2], mask[3]);
+	if (scissor) glEnable(GL_SCISSOR_TEST);
+}
+
 void OpenGLFrameBuffer::RenderTextureView(FCanvasTexture* tex, std::function<void(IntRect &)> renderFunc, bool depthStencil)
 {
 	GLRenderer->StartOffscreen();
 	GLRenderer->BindToFrameBuffer(tex, depthStencil);
+	ClearNewViewTexture(tex);
 
 	IntRect bounds;
 	bounds.left = bounds.top = 0;
