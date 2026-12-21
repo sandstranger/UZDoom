@@ -116,7 +116,7 @@ public:
 	bool StartOffscreen();
 	void EndOffscreen();
 
-	void BindToFrameBuffer(FTexture* tex);
+	void BindToFrameBuffer(FTexture* tex, bool depthStencil = true);
 
 	// Selaco's master lightmaps (the light groups are composited into them, the walls and flats sample them):
 	// a 2D array texture (gles.lightmapArrays) or one 2D texture per master (the GLES 2.0 path, up to

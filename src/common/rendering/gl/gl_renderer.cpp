@@ -197,7 +197,7 @@ void FGLRenderer::ReleaseOffscreenDepth()
 //
 //===========================================================================
 
-void FGLRenderer::BindToFrameBuffer(FTexture *tex)
+void FGLRenderer::BindToFrameBuffer(FTexture *tex, bool depthStencil)
 {
 	auto BaseLayer = static_cast<FHardwareTexture*>(tex->GetHardwareTexture(0, 0));
 	// must create the hardware texture first
@@ -205,7 +205,9 @@ void FGLRenderer::BindToFrameBuffer(FTexture *tex)
 	FHardwareTexture::Unbind(0);
 	gl_RenderState.ClearLastMaterial();
 	BaseLayer->BindToFrameBuffer(tex->GetWidth(), tex->GetHeight());
-	AttachOffscreenDepth(FHardwareTexture::GetTexDimension(tex->GetWidth()), FHardwareTexture::GetTexDimension(tex->GetHeight()));
+	// (a 2D canvas without stencil drawing has none: nothing for the pass to load or store)
+	if (depthStencil)
+		AttachOffscreenDepth(FHardwareTexture::GetTexDimension(tex->GetWidth()), FHardwareTexture::GetTexDimension(tex->GetHeight()));
 }
 
 //===========================================================================

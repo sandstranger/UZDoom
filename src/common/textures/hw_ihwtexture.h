@@ -56,6 +56,11 @@ public:
 	IHardwareTexture() = default;
 	virtual ~IHardwareTexture() = default;
 
+	// Set by the hardware renderer's canvas update when it rendered a canvas into this texture (a new texture has 0,
+	// whatever memory it got): a canvas drawn again with the same untextured commands into the texture carrying its
+	// mark already has those pixels (hw_entrypoint.cpp, HW_UpdateCanvases)
+	uint64_t canvasContentMark = 0;
+
 	virtual HardwareState GetState(int texUnit = 0) { return hwState; }
 	virtual void SetHardwareState(HardwareState hws, int texUnit = 0) { hwState = hws; }
 

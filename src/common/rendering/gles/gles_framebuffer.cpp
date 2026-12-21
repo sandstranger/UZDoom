@@ -238,10 +238,10 @@ void OpenGLFrameBuffer::CopyScreenToBuffer(int width, int height, uint8_t* scr)
 //
 //===========================================================================
 
-void OpenGLFrameBuffer::RenderTextureView(FCanvasTexture* tex, std::function<void(IntRect &)> renderFunc)
+void OpenGLFrameBuffer::RenderTextureView(FCanvasTexture* tex, std::function<void(IntRect &)> renderFunc, bool depthStencil)
 {
 	GLRenderer->StartOffscreen();
-	GLRenderer->BindToFrameBuffer(tex);
+	GLRenderer->BindToFrameBuffer(tex, depthStencil);
 
 	IntRect bounds;
 	bounds.left = bounds.top = 0;

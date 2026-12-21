@@ -126,7 +126,7 @@ public:
 	bool StartOffscreen();
 	void EndOffscreen();
 
-	void BindToFrameBuffer(FTexture* tex);
+	void BindToFrameBuffer(FTexture* tex, bool depthStencil = true);
 
 private:
 	// Camera views: depth/stencil from the render target pool while one renders.

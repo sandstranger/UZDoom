@@ -394,6 +394,93 @@ static void CheckTimer(FRenderState &state, uint64_t ShaderStartTime)
 }
 
 
+
+//===========================================================================
+//
+// The canvases that changed. A canvas drawn again with the same untextured commands (fills and lines: no texture,
+// shape or stencil, so nothing but these commands decides its pixels) into the hardware texture its last such
+// draw went to already has those pixels: not rendered. Mods feed their shaders through 1x1 canvases cleared with a
+// CVar's colour every tick (Doom CE: FilterDummyCanvas, LightBoostDummyCanvas, LightRadiusDummyCanvas): three render
+// passes a frame, each loading the canvas and a depth buffer, for pixels that did not change. A canvas whose drawing
+// uses no stencil gets no depth/stencil buffer (2D never tests depth).
+//
+//===========================================================================
+
+static bool HW_CanvasDrawIsSolid(const F2DDrawer &drawer, TArray<uint8_t> &out)
+{
+	out.Clear();
+	auto put = [&](const void *data, size_t size)
+	{
+		const unsigned at = out.Reserve((unsigned)size);
+		if (size) memcpy(&out[at], data, size);
+	};
+	for (const auto &cmd : drawer.mData)
+	{
+		if (cmd.mTexture != nullptr || cmd.isSpecial != SpecialDrawCommand::NotSpecial || cmd.shape2DBufInfo != nullptr || cmd.stencilOn)
+			return false;
+		// field by field: the copies of a command leave its padding undefined
+		put(&cmd.mType, sizeof(cmd.mType)); put(&cmd.mVertIndex, sizeof(cmd.mVertIndex)); put(&cmd.mVertCount, sizeof(cmd.mVertCount));
+		put(&cmd.mIndexIndex, sizeof(cmd.mIndexIndex)); put(&cmd.mIndexCount, sizeof(cmd.mIndexCount));
+		put(&cmd.mTranslationId, sizeof(cmd.mTranslationId)); put(cmd.mSpecialColormap, sizeof(cmd.mSpecialColormap));
+		put(cmd.mScissor, sizeof(cmd.mScissor)); put(&cmd.mDesaturate, sizeof(cmd.mDesaturate));
+		put(&cmd.mRenderStyle.AsDWORD, sizeof(cmd.mRenderStyle.AsDWORD)); put(&cmd.mColor1, sizeof(cmd.mColor1));
+		put(&cmd.mDrawMode, sizeof(cmd.mDrawMode)); put(&cmd.mLightLevel, sizeof(cmd.mLightLevel)); put(&cmd.mFlags, sizeof(cmd.mFlags));
+		put(&cmd.mScreenFade, sizeof(cmd.mScreenFade)); put(&cmd.useTransform, sizeof(cmd.useTransform));
+		if (cmd.useTransform) put(&cmd.transform, sizeof(cmd.transform));
+	}
+	if (drawer.mVertices.Size()) put(&drawer.mVertices[0], drawer.mVertices.Size() * sizeof(drawer.mVertices[0]));
+	if (drawer.mIndices.Size()) put(&drawer.mIndices[0], drawer.mIndices.Size() * sizeof(drawer.mIndices[0]));
+	put(&drawer.screenFade, sizeof(drawer.screenFade));
+	return true;
+}
+
+static bool HW_CanvasDrawUsesStencil(const F2DDrawer &drawer)
+{
+	for (const auto &cmd : drawer.mData)
+		if (cmd.stencilOn || cmd.isSpecial != SpecialDrawCommand::NotSpecial) return true;
+	return false;
+}
+
+static void HW_UpdateCanvases()
+{
+	static uint64_t lastMark;
+	static TArray<uint8_t> draw;
+	for (FCanvas* canvas : AllCanvases)
+	{
+		if (!canvas->Tex || !canvas->Tex->CheckNeedsUpdate()) continue;
+
+		const bool solid = HW_CanvasDrawIsSolid(canvas->Drawer, draw);
+		IHardwareTexture *hw = canvas->Tex->SystemTextures.GetHardwareTexture(0, 0);	// (only looks)
+		if (solid && canvas->LastSolidMark != 0 && hw && hw->canvasContentMark == canvas->LastSolidMark &&
+			draw.Size() == canvas->LastSolidDraw.Size() && !memcmp(draw.Data(), canvas->LastSolidDraw.Data(), draw.Size()))
+		{
+			canvas->Drawer.Clear();
+			canvas->Tex->SetUpdated(true);
+			continue;
+		}
+
+		screen->RenderTextureView(canvas->Tex, [=](IntRect& bounds)
+			{
+				screen->SetViewportRects(&bounds);
+				Draw2D(&canvas->Drawer, *screen->RenderState(), 0, 0, canvas->Tex->GetWidth(), canvas->Tex->GetHeight());
+				canvas->Drawer.Clear();
+			}, HW_CanvasDrawUsesStencil(canvas->Drawer));
+		canvas->Tex->SetUpdated(true);
+
+		hw = canvas->Tex->SystemTextures.GetHardwareTexture(0, 0);
+		if (solid && hw)
+		{
+			hw->canvasContentMark = canvas->LastSolidMark = ++lastMark;
+			canvas->LastSolidDraw = draw;
+		}
+		else
+		{
+			canvas->LastSolidMark = 0;
+			canvas->LastSolidDraw.Clear();
+		}
+	}
+}
+
 sector_t* RenderView(player_t* player)
 {
 	auto RenderState = screen->RenderState();
@@ -451,20 +538,7 @@ sector_t* RenderView(player_t* player)
 			}
 		}
 
-		// Draw all canvases that changed
-		for (FCanvas* canvas : AllCanvases)
-		{
-			if (canvas->Tex && canvas->Tex->CheckNeedsUpdate())
-			{
-				screen->RenderTextureView(canvas->Tex, [=](IntRect& bounds)
-					{
-						screen->SetViewportRects(&bounds);
-						Draw2D(&canvas->Drawer, *screen->RenderState(), 0, 0, canvas->Tex->GetWidth(), canvas->Tex->GetHeight());
-						canvas->Drawer.Clear();
-					});
-				canvas->Tex->SetUpdated(true);
-			}
-		}
+		HW_UpdateCanvases();
 
 		// prepare all camera textures that have been used in the last frame.
 		// This must be done for all levels, not just the primary one!
@@ -478,6 +552,7 @@ sector_t* RenderView(player_t* player)
 							float ratio = camtex->aspectRatio / Level->info->pixelstretch;
 							RenderViewpoint(texvp, camera, &bounds, fov, ratio, ratio, false, false);
 						});
+					if (camtex->Canvas) camtex->Canvas->LastSolidMark = 0;	// a camera view over the canvas' pixels
 				});
 		}
 		NoInterpolateView = saved_niv;

@@ -309,7 +309,9 @@ public:
 	virtual void ImageTransitionScene(bool unknown) {}
 	virtual void CopyScreenToBuffer(int width, int height, uint8_t* buffer)	{ memset(buffer, 0, width* height); }
 	virtual bool FlipSavePic() const { return false; }
-	virtual void RenderTextureView(FCanvasTexture* tex, std::function<void(IntRect&)> renderFunc) {}
+	// depthStencil: a depth/stencil buffer for the view (a camera's 3D view; a 2D canvas only when its drawing uses
+	// the stencil)
+	virtual void RenderTextureView(FCanvasTexture* tex, std::function<void(IntRect&)> renderFunc, bool depthStencil = true) {}
 	virtual void RenderLightmapSlice(int slice, std::function<void(IntRect&)> renderFunc) {};
 	virtual void SetActiveRenderTarget() {}
 

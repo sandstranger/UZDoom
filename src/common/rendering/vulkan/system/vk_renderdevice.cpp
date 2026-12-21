@@ -1097,7 +1097,7 @@ bool VulkanRenderDevice::CompileNextShader()
 	return mShaderManager->CompileNextShader();
 }
 
-void VulkanRenderDevice::RenderTextureView(FCanvasTexture* tex, std::function<void(IntRect &)> renderFunc)
+void VulkanRenderDevice::RenderTextureView(FCanvasTexture* tex, std::function<void(IntRect &)> renderFunc, bool depthStencil)
 {
 	auto BaseLayer = static_cast<VkHardwareTexture*>(tex->GetHardwareTexture(0, 0));
 

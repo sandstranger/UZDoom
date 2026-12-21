@@ -306,6 +306,10 @@ class FCanvas : public DObject
 public:
 	F2DDrawer Drawer;
 	FCanvasTexture* Tex = nullptr;
+	// the last draw rendered into Tex when it had untextured commands only, and the mark it left on Tex's hardware
+	// texture (0: none, render the next draw)
+	TArray<uint8_t> LastSolidDraw;
+	uint64_t LastSolidMark = 0;
 };
 
 struct DShape2DBufferInfo : RefCountedBase

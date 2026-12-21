@@ -291,7 +291,7 @@ public:
 	int GetNumThreads() { return (int)bgTransferThreads.size(); }
 
 private:
-	void RenderTextureView(FCanvasTexture* tex, std::function<void(IntRect &)> renderFunc) override;
+	void RenderTextureView(FCanvasTexture* tex, std::function<void(IntRect &)> renderFunc, bool depthStencil = true) override;
 	void RenderLightmapSlice(int slice, std::function<void(IntRect&)> renderFunc) override;
 	void PrintStartupLog();
 	void CopyScreenToBuffer(int w, int h, uint8_t *data) override;
