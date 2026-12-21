@@ -1470,21 +1470,26 @@ static bool UseMSRTT()
 		}
 
 		// Tile-based GPUs: a pass that writes every pixel of its target without blending needs none
-		// of the old contents loaded into tile memory, nor the pipeline depth/stencil.
-		if (opaque && !madeTarget && Viewport.left == 0 && Viewport.top == 0 && (Output.Type == PPTextureType::NextPipelineTexture || Output.Type == PPTextureType::PPTexture))
+		// of the old contents loaded into tile memory, nor the pipeline depth/stencil. The current image as well (the
+		// menu's blur drawn over the image it was made of), unless the pass reads it (every input but a PP texture
+		// and the G-buffer binds it here, SceneColor too), and not in a window frame (that binds the window).
+		const bool current = Output.Type == PPTextureType::CurrentPipelineTexture && !buffers->WindowFrame();
+		if (opaque && !madeTarget && Viewport.left == 0 && Viewport.top == 0 && (current || Output.Type == PPTextureType::NextPipelineTexture || Output.Type == PPTextureType::PPTexture))
 		{
-			const bool pipeline = Output.Type == PPTextureType::NextPipelineTexture;
+			const bool pipeline = Output.Type != PPTextureType::PPTexture;
 			const int width = pipeline ? buffers->GetWidth() : Output.Texture->Width;
 			const int height = pipeline ? buffers->GetHeight() : Output.Texture->Height;
 			bool readsOutput = false;
 			for (auto &input : Textures)
 			{
 				if (!pipeline && input.Type == PPTextureType::PPTexture && input.Texture == Output.Texture) readsOutput = true;
+				if (current && input.Type != PPTextureType::PPTexture && input.Type != PPTextureType::SceneFog
+					&& input.Type != PPTextureType::SceneNormal && input.Type != PPTextureType::SceneDepth) readsOutput = true;
 			}
 			if (Viewport.width == width && Viewport.height == height && !readsOutput)
 			{
 				static const GLenum attachments[] = { GL_COLOR_ATTACHMENT0, GL_DEPTH_STENCIL_ATTACHMENT };
-				FGLRenderBuffers::DiscardAttachments(pipeline ? 2 : 1, attachments);
+				FGLRenderBuffers::DiscardAttachments(pipeline && !KeepSceneDepth ? 2 : 1, attachments);
 			}
 		}
 
