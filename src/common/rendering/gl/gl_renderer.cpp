@@ -218,6 +218,7 @@ void FGLRenderer::BindToFrameBuffer(FTexture *tex, bool depthStencil)
 
 void FGLRenderer::BeginFrame()
 {
+	mNext2DCoversScreen = false;	// (set for this frame after BeginFrame only: a 3D frame's 2D must never clear its scene)
 	mScreenBuffers->Setup(screen->mScreenViewport.width, screen->mScreenViewport.height, screen->mSceneViewport.width, screen->mSceneViewport.height);
 	// mSaveBuffers are set up by SetSaveBuffers when a savegame picture is rendered.
 	// Straight into the window when nothing of the frame needs the pipeline, or from the last pass of its post process
