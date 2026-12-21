@@ -791,6 +791,7 @@ FTexture *OpenGLFrameBuffer::WipeStartScreen()
 	static_cast<FHardwareTexture*>(tex->GetSystemTexture())->Bind(0, false);
 
 	GLRenderer->mBuffers->BindReadableFB();	// a multisampled frame buffer cannot be copied from
+	PassTrace::Mark("WipeScreen");
 	glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, viewport.left, viewport.top, viewport.width, viewport.height);
 	return tex;
 }
@@ -819,6 +820,7 @@ FTexture *OpenGLFrameBuffer::WipeEndScreen()
 #endif
 	static_cast<FHardwareTexture*>(tex->GetSystemTexture())->Bind(0, false);
 	GLRenderer->mBuffers->BindReadableFB();	// a multisampled frame buffer cannot be copied from
+	PassTrace::Mark("WipeScreen");
 	glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, viewport.left, viewport.top, viewport.width, viewport.height);
 	return tex;
 }

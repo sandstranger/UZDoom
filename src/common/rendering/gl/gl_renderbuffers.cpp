@@ -27,6 +27,7 @@
 #include "hw_cvars.h"
 #include "gl_debug.h"
 #include "gl_renderer.h"
+#include "hw_passtrace.h"
 #include "gl_renderbuffers.h"
 #include "gl_postprocessstate.h"
 #include "gl_shaderprogram.h"
@@ -2047,6 +2048,7 @@ void GLPPRenderState::CopyToTexture(PPTexture* dst)
 
 	glBindTexture(GL_TEXTURE_2D, dstTexture);
 
+	PassTrace::Mark("CopyToTexture (LastInputTexture)");
 	glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, dst->Width, dst->Height);
 
 	glBindTexture(GL_TEXTURE_2D, 0);

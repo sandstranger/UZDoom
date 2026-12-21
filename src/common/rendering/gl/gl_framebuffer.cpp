@@ -2141,6 +2141,7 @@ FTexture *OpenGLFrameBuffer::WipeStartScreen()
 	static_cast<FHardwareTexture*>(tex->GetSystemTexture())->Bind(0, false);
 
 	GLRenderer->mBuffers->BindImageFB();	// (not the window of a window frame)
+	PassTrace::Mark("WipeStartScreen");
 	glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, viewport.left, viewport.top, viewport.width, viewport.height);
 	return tex;
 }
@@ -2169,6 +2170,7 @@ FTexture *OpenGLFrameBuffer::WipeEndScreen()
 #endif
 	static_cast<FHardwareTexture*>(tex->GetSystemTexture())->Bind(0, false);
 	GLRenderer->mBuffers->BindImageFB();
+	PassTrace::Mark("WipeEndScreen");
 	glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, viewport.left, viewport.top, viewport.width, viewport.height);
 	return tex;
 }

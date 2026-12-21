@@ -35,6 +35,8 @@ namespace PassTrace
 	void HookLoader();
 	// every hooked pointer back to the driver's function
 	void Unhook();
+	// the caller of the next copy or blit (a literal), named in the frame's listing beside it: nothing when off
+	void Mark(const char *who);
 	// right before each swap while installed: the frame's last pass ends, every gl_passtrace frames the report
 	void EndFrame();
 }

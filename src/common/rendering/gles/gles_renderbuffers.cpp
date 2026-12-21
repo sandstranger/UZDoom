@@ -28,6 +28,7 @@
 #endif
 #include "hw_cvars.h"
 #include "gles_renderer.h"
+#include "hw_passtrace.h"
 #include "gles_renderbuffers.h"
 #include "gles_postprocessstate.h"
 #include "gles_shaderprogram.h"
@@ -1524,6 +1525,7 @@ static bool UseMSRTT()
 		glActiveTexture(GL_TEXTURE0);
 		glGetIntegerv(GL_TEXTURE_BINDING_2D, &textureBinding);
 		glBindTexture(GL_TEXTURE_2D, backend->Tex.handle);
+		PassTrace::Mark("CopyToTexture (LastInputTexture)");
 		glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, dst->Width, dst->Height);
 		glBindTexture(GL_TEXTURE_2D, textureBinding);
 		glActiveTexture(activeTex);

@@ -110,6 +110,19 @@ namespace
 		return entry;
 	}
 
+	// PassTrace::Mark: who the next copy or blit is, listed after the pass it ended
+	const char *mark;
+	void NoteMark(const char *what)
+	{
+		if (!mark) return;
+		frameText += "  ";
+		frameText += what;
+		frameText += " by ";
+		frameText += mark;
+		frameText += "\n";
+		mark = nullptr;
+	}
+
 	void EndPass(const char *why)
 	{
 		if (!pass.live) return;
@@ -353,13 +366,14 @@ namespace
 	PT_HOOK(void, glBlitFramebuffer, (GLintT a, GLintT b, GLintT c, GLintT d, GLintT e, GLintT f, GLintT g, GLintT h, GLenumT m, GLenumT q))
 	{
 		EndPass("BLIT");
+		NoteMark("BLIT");
 		char line[96];
 		snprintf(line, sizeof(line), "  BLIT fbo %u -> %u\n", readFB, drawFB);
 		frameText += line;
 		real_glBlitFramebuffer(a, b, c, d, e, f, g, h, m, q);
 	}
-	PT_HOOK(void, glCopyTexSubImage2D, (GLenumT t, GLintT l, GLintT x, GLintT y, GLintT a, GLintT b, int w, int h)) { EndPass("COPYTEX"); real_glCopyTexSubImage2D(t, l, x, y, a, b, w, h); }
-	PT_HOOK(void, glCopyTexImage2D, (GLenumT t, GLintT l, GLenumT f, GLintT x, GLintT y, int w, int h, GLintT b)) { EndPass("COPYTEX"); real_glCopyTexImage2D(t, l, f, x, y, w, h, b); }
+	PT_HOOK(void, glCopyTexSubImage2D, (GLenumT t, GLintT l, GLintT x, GLintT y, GLintT a, GLintT b, int w, int h)) { EndPass("COPYTEX"); NoteMark("COPYTEX"); real_glCopyTexSubImage2D(t, l, x, y, a, b, w, h); }
+	PT_HOOK(void, glCopyTexImage2D, (GLenumT t, GLintT l, GLenumT f, GLintT x, GLintT y, int w, int h, GLintT b)) { EndPass("COPYTEX"); NoteMark("COPYTEX"); real_glCopyTexImage2D(t, l, f, x, y, w, h, b); }
 	PT_HOOK(void, glCopyImageSubData, (GLuintT a, GLenumT b, GLintT c, GLintT d, GLintT e, GLintT f, GLuintT g, GLenumT h, GLintT i, GLintT j, GLintT k, GLintT l, int m, int n, int o))
 	{
 		EndPass("COPYIMG");
@@ -437,6 +451,7 @@ namespace PassTrace
 {
 	bool Wanted() { return gl_passtrace > 0; }
 	bool Installed() { return installed; }
+	void Mark(const char *who) { if (installed) mark = who; }
 
 	void Begin(GetProc proc)
 	{
