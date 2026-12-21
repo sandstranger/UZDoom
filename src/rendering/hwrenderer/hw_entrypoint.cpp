@@ -441,6 +441,39 @@ static bool HW_CanvasDrawUsesStencil(const F2DDrawer &drawer)
 	return false;
 }
 
+// The draw's first command overwrites every pixel of the canvas: an untextured quad of opaque vertices covering
+// it, blended so that an opaque source replaces what is there (Canvas.Clear and ClearScreen), no scissor or
+// stencil. What the canvas held is not needed: its pass clears it instead of loading it.
+static bool HW_CanvasDrawCoversAll(const F2DDrawer &drawer, int width, int height)
+{
+	if (drawer.mData.Size() == 0) return false;
+	const auto &cmd = drawer.mData[0];
+	if (cmd.mTexture != nullptr || cmd.isSpecial != SpecialDrawCommand::NotSpecial || cmd.shape2DBufInfo != nullptr || cmd.stencilOn ||
+		cmd.mType != F2DDrawer::DrawTypeTriangles || cmd.mVertCount != 4 || cmd.mIndexCount != 6 || cmd.mFlags != 0 || cmd.mScreenFade != 1.f ||
+		cmd.mScissor[0] != 0 || cmd.mScissor[1] != 0 || cmd.mScissor[2] != 0 || cmd.mScissor[3] != 0)
+		return false;
+	if (!(cmd.mRenderStyle == LegacyRenderStyles[STYLE_Translucent]) && !(cmd.mRenderStyle == LegacyRenderStyles[STYLE_Normal]) &&
+		!(cmd.mRenderStyle == LegacyRenderStyles[STYLE_Source]))
+		return false;
+	if ((unsigned)cmd.mVertIndex + 4 > drawer.mVertices.Size()) return false;
+	if (cmd.useTransform && (cmd.transform.Cells[0][1] != 0 || cmd.transform.Cells[1][0] != 0)) return false;	// turned: not a box
+	double minx = 1e30, miny = 1e30, maxx = -1e30, maxy = -1e30;
+	for (int i = 0; i < 4; i++)
+	{
+		const auto &v = drawer.mVertices[cmd.mVertIndex + i];
+		if (v.color0.a != 255) return false;
+		double x = v.x, y = v.y;
+		if (cmd.useTransform)
+		{
+			x = cmd.transform.Cells[0][0] * v.x + cmd.transform.Cells[0][2];
+			y = cmd.transform.Cells[1][1] * v.y + cmd.transform.Cells[1][2];
+		}
+		minx = min(minx, x); maxx = max(maxx, x); miny = min(miny, y); maxy = max(maxy, y);
+	}
+	// (its four vertices are a box's corners: AddColorOnlyQuad)
+	return minx <= 0 && miny <= 0 && maxx >= width && maxy >= height;
+}
+
 static void HW_UpdateCanvases()
 {
 	static uint64_t lastMark;
@@ -458,6 +491,11 @@ static void HW_UpdateCanvases()
 			canvas->Tex->SetUpdated(true);
 			continue;
 		}
+
+		// a draw that overwrites the whole canvas first starts its pass with a clear (RenderTextureView: a texture not
+		// written by a view is cleared): Doom CE's cvar canvases, drawn again with several ticks' clears after a load
+		if (hw && HW_CanvasDrawCoversAll(canvas->Drawer, canvas->Tex->GetWidth(), canvas->Tex->GetHeight()))
+			hw->viewContentWritten = false;
 
 		screen->RenderTextureView(canvas->Tex, [=](IntRect& bounds)
 			{
