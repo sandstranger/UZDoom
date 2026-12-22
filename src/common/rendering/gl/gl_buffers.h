@@ -51,6 +51,12 @@ protected:
 	// staged vertex data (IBuffer::SetStaging)
 	char *mStaging = nullptr;
 	size_t mCapacity = 0;	// GPU storage of a staged buffer
+	// OpenGL ES with GL_EXT_buffer_storage: a staged buffer's storage mapped for good, its uploads a memcpy and an
+	// explicit flush (FlushStaged); refused once, the mapping per upload
+	char *mStagedMap = nullptr;
+	bool mStagedImmutable = false;
+	bool mStagedPersistentFailed = false;
+	bool AllocateStagedPersistent(size_t capacity);
 	size_t mTrackedBytes = 0;	// counted in sBufferBytes
 	void TrackStorage(size_t bytes) { sBufferBytes = sBufferBytes - mTrackedBytes + bytes; mTrackedBytes = bytes; }
 public:

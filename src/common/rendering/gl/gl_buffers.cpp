@@ -220,6 +220,36 @@ void GLBuffer::ReleaseImmutableStorage()
 	mRangesReported = false;
 }
 
+// A staged buffer's storage on GL_EXT_buffer_storage: a new buffer object each time (immutable storage cannot grow; the
+// draws issued before keep the old one), mapped for good, written ranges flushed explicitly. The pipeline's buffers
+// take turns frame by frame as before, so a write lands where no queued draw reads, as the unsynchronized maps did.
+bool GLBuffer::AllocateStagedPersistent(size_t capacity)
+{
+	glBindBuffer(mUseType, 0);
+	glDeleteBuffers(1, &mBufferId);
+	glGenBuffers(1, &mBufferId);
+	mStagedMap = nullptr;
+	mStagedImmutable = false;
+	Bind();
+	while (glGetError() != GL_NO_ERROR) {}
+	typedef void (APIENTRY *BUFFERSTORAGE)(GLenum, GLsizeiptr, const void *, GLbitfield);
+	((BUFFERSTORAGE)gl.pBufferStorage)(mUseType, (GLsizeiptr)capacity, nullptr, GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT);
+	if (glGetError() == GL_NO_ERROR)
+		mStagedMap = (char *)glMapBufferRange(mUseType, 0, (GLsizeiptr)capacity, GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_FLUSH_EXPLICIT_BIT);
+	if (mStagedMap == nullptr)
+	{
+		// refused: a plain buffer object, mapped per upload from now on
+		glBindBuffer(mUseType, 0);
+		glDeleteBuffers(1, &mBufferId);
+		glGenBuffers(1, &mBufferId);
+		Bind();
+		mStagedPersistentFailed = true;
+		return false;
+	}
+	mStagedImmutable = true;
+	return true;
+}
+
 void GLBuffer::FlushStaged()
 {
 	std::vector<std::pair<size_t, size_t>> dirty;
@@ -238,7 +268,21 @@ void GLBuffer::FlushStaged()
 	{
 		size_t capacity = std::max(std::max(end, mCapacity * 2), StagedMinCapacity);
 		capacity = std::min((capacity + 0xffff) & ~size_t(0xffff), buffersize);
-		glBufferData(mUseType, capacity, nullptr, GL_DYNAMIC_DRAW);
+		const bool persistent = gl.esversion > 0 && gl.bufferstorage && gl_es_persistent_buffers && !mStagedPersistentFailed;
+		if (!persistent || !AllocateStagedPersistent(capacity))
+		{
+			if (mStagedImmutable)
+			{
+				// (from immutable storage back to a plain one: a new buffer object)
+				glBindBuffer(mUseType, 0);
+				glDeleteBuffers(1, &mBufferId);
+				glGenBuffers(1, &mBufferId);
+				Bind();
+				mStagedMap = nullptr;
+				mStagedImmutable = false;
+			}
+			glBufferData(mUseType, capacity, nullptr, GL_DYNAMIC_DRAW);
+		}
 		mCapacity = capacity;
 		TrackStorage(capacity);
 		// New storage holds nothing: all of it up to this upload goes in (the level geometry and
@@ -251,6 +295,12 @@ void GLBuffer::FlushStaged()
 		const size_t start = std::min(range.first, end);
 		const size_t size = std::min(range.second, end - start);
 		if (size == 0) continue;
+		if (mStagedMap != nullptr)
+		{
+			memcpy(mStagedMap + start, mStaging + start, size);
+			glFlushMappedBufferRange(mUseType, (GLintptr)start, (GLsizeiptr)size);
+			continue;
+		}
 		void *p = glMapBufferRange(mUseType, start, size, GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
 		if (p)
 		{

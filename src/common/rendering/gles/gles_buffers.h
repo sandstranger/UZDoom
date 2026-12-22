@@ -53,6 +53,12 @@ protected:
 	// staged vertex data (IBuffer::SetStaging)
 	char *mStaging = nullptr;
 	size_t mCapacity = 0;	// GPU storage of a staged buffer
+	// GL_EXT_buffer_storage: a staged buffer's storage mapped for good, its uploads a memcpy and an explicit flush
+	// (FlushStaged); refused once, the upload per range as before
+	char *mStagedMap = nullptr;
+	bool mStagedImmutable = false;
+	bool mStagedPersistentFailed = false;
+	bool AllocateStagedPersistent(size_t capacity);
 	std::mutex mDirtyLock;
 	std::vector<std::pair<size_t, size_t>> mDirty;	// written ranges not on the GPU yet
 	void FlushStaged();

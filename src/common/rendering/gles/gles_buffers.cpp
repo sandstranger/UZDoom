@@ -29,6 +29,8 @@
 #include "flatvertices.h"
 #include "hw_batching.h"
 
+EXTERN_CVAR(Bool, gl_es_persistent_buffers)
+
 namespace OpenGLESRenderer
 {
 
@@ -108,6 +110,34 @@ bool GLBuffer::SetStaging(void *staging)
 	return true;
 }
 
+// A staged buffer's storage on GL_EXT_buffer_storage (as the GL renderer's): a new buffer object each time, mapped for
+// good, written ranges flushed explicitly; the pipeline's buffers take turns frame by frame as before
+bool GLBuffer::AllocateStagedPersistent(size_t capacity)
+{
+	glBindBuffer(mUseType, 0);
+	glDeleteBuffers(1, &mBufferId);
+	glGenBuffers(1, &mBufferId);
+	mStagedMap = nullptr;
+	mStagedImmutable = false;
+	Bind();
+	while (glGetError() != GL_NO_ERROR) {}
+	typedef void (APIENTRY *BUFFERSTORAGE)(GLenum, GLsizeiptr, const void *, GLbitfield);
+	((BUFFERSTORAGE)gles.pBufferStorage)(mUseType, (GLsizeiptr)capacity, nullptr, GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT);
+	if (glGetError() == GL_NO_ERROR)
+		mStagedMap = (char *)glMapBufferRange(mUseType, 0, (GLsizeiptr)capacity, GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_FLUSH_EXPLICIT_BIT);
+	if (mStagedMap == nullptr)
+	{
+		glBindBuffer(mUseType, 0);
+		glDeleteBuffers(1, &mBufferId);
+		glGenBuffers(1, &mBufferId);
+		Bind();
+		mStagedPersistentFailed = true;
+		return false;
+	}
+	mStagedImmutable = true;
+	return true;
+}
+
 void GLBuffer::FlushStaged()
 {
 	std::vector<std::pair<size_t, size_t>> dirty;
@@ -126,7 +156,20 @@ void GLBuffer::FlushStaged()
 	{
 		size_t capacity = std::max(std::max(end, mCapacity * 2), StagedMinCapacity);
 		capacity = std::min((capacity + 0xffff) & ~size_t(0xffff), buffersize);
-		glBufferData(mUseType, capacity, nullptr, GL_DYNAMIC_DRAW);
+		const bool persistent = gles.bufferStorage && gl_es_persistent_buffers && !mStagedPersistentFailed;
+		if (!persistent || !AllocateStagedPersistent(capacity))
+		{
+			if (mStagedImmutable)
+			{
+				glBindBuffer(mUseType, 0);
+				glDeleteBuffers(1, &mBufferId);
+				glGenBuffers(1, &mBufferId);
+				Bind();
+				mStagedMap = nullptr;
+				mStagedImmutable = false;
+			}
+			glBufferData(mUseType, capacity, nullptr, GL_DYNAMIC_DRAW);
+		}
 		mCapacity = capacity;
 		// New storage holds nothing: all of it up to this upload goes in (the level geometry and
 		// what the frame has written so far). Draws issued before keep the old storage.
@@ -138,6 +181,12 @@ void GLBuffer::FlushStaged()
 		const size_t start = std::min(range.first, end);
 		const size_t size = std::min(range.second, end - start);
 		if (size == 0) continue;
+		if (mStagedMap != nullptr)
+		{
+			memcpy(mStagedMap + start, mStaging + start, size);
+			glFlushMappedBufferRange(mUseType, (GLintptr)start, (GLsizeiptr)size);
+			continue;
+		}
 		void *p = gles.useMappedBuffers || gles.mapRanges ? glMapBufferRange(mUseType, start, size, GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT) : nullptr;
 		if (p)
 		{
