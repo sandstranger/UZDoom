@@ -318,10 +318,6 @@ public:
 	// Screen wiping
 	virtual FTexture *WipeStartScreen();
 	virtual FTexture *WipeEndScreen();
-	// what the target of the next frame's 2D holds is not needed (a wipe's frame starts with an opaque image over the
-	// whole screen, a frame without the 3D view is its 2D alone): the target is cleared instead of loaded. Called after
-	// BeginFrame, which drops it.
-	virtual void NextFrameCoversScreen() {}
 
 	virtual void PostProcessScene(bool swscene, int fixedcm, float flash, const std::function<void()> &afterBloomDrawEndScene2D) { if (afterBloomDrawEndScene2D) afterBloomDrawEndScene2D(); }
 

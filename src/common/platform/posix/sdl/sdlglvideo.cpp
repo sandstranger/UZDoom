@@ -85,9 +85,6 @@ EXTERN_CVAR (Bool, cl_capfps)
 EXTERN_CVAR(Bool, vk_debug)
 EXTERN_FARG(glversion);
 EXTERN_CVAR(Int, gl_max_transfer_threads)
-#ifdef ANDROID
-EXTERN_CVAR(Int, gl_multisample)
-#endif
 
 // PUBLIC DATA DEFINITIONS -------------------------------------------------
 
@@ -632,39 +629,16 @@ SystemGLFrameBuffer::SystemGLFrameBuffer(void *hMonitor, bool fullscreen)
 		}
 	}
 
-#ifdef ANDROID
-	/*
-	 * gl_multisample in the window surface itself on the system's GLES driver: its samples live in tile memory and are
-	 * resolved as each tile is written out, so a frame drawn straight into the window (FGLRenderer::WindowOutputWanted)
-	 * keeps its MSAA: one render pass, no scene buffer resolved and drawn into the window. The frames through the
-	 * pipeline (effects, menus, a wipe's start) use the scene's own samples as before, so do all frames after another
-	 * count is chosen in the menu (the window keeps the samples it was made with until the next start). Up to 4: more
-	 * costs tile memory on most GPUs, a scene of more samples goes through the pipeline. Under ANGLE the window stays
-	 * single-sampled: a multisampled window with Swappy's frame fence is slow there. A window or a context that cannot
-	 * be made with samples: the same version again without them.
-	 */
-	int windowSamples = (!angle_enabled() && gl_multisample > 1) ? std::min<int>(gl_multisample, 4) : 0;
-#endif
 	for ( ; glvers[glveridx][0] > 0; ++glveridx)
 	{
+		Priv::SetupPixelFormat(0, glvers[glveridx]);
 #ifdef ANDROID
-		Priv::SetupPixelFormat(windowSamples, glvers[glveridx]);
-		SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, windowSamples > 0 ? 1 : 0);	// (SetupPixelFormat sets them only for samples)
-		SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, windowSamples);
 		Priv::CreateWindow(SDL_WINDOW_OPENGL | SDL_WINDOW_FULLSCREEN_DESKTOP );
 #else
-		Priv::SetupPixelFormat(0, glvers[glveridx]);
 		Priv::CreateWindow(SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN | (fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0));
 #endif
 		if (Priv::window == nullptr)
 		{
-#ifdef ANDROID
-			if (windowSamples > 0)
-			{
-				windowSamples = 0;	// this version again, without samples
-				--glveridx;
-			}
-#endif
 			continue;
 		}
 
@@ -702,13 +676,6 @@ SystemGLFrameBuffer::SystemGLFrameBuffer(void *hMonitor, bool fullscreen)
 		if (GLContext == nullptr)
 		{
 			Priv::DestroyWindow();
-#ifdef ANDROID
-			if (windowSamples > 0)
-			{
-				windowSamples = 0;	// this version again, without samples
-				--glveridx;
-			}
-#endif
 		}
 		else
 		{

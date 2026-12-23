@@ -172,7 +172,6 @@ namespace OpenGLESRenderer
 		void *pFramebufferTexture2DMultisample;
 		void *pRenderbufferStorageMultisampleRTT;
 		bool msaaRenderbuffers;	// multisampled renderbuffers + blit resolve (GLES 3.0 core; GLES 2.0: ANGLE/NV extensions)
-		int windowSamples;		// the window surface's own samples (sdlglvideo.cpp: gl_multisample on the system's driver), 0 none
 		void *pRenderbufferStorageMultisample;	// their entry points: core on GLES 3.0, ...ANGLE/...NV on GLES 2.0
 		void *pBlitFramebuffer;
 		bool angle;				// the driver is ANGLE (GL_RENDERER names it)

@@ -96,7 +96,6 @@ public:
 
 	FTexture *WipeStartScreen() override;
 	FTexture *WipeEndScreen() override;
-	void NextFrameCoversScreen() override;
 
 	int camtexcount = 0;
 

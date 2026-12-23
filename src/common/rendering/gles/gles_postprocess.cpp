@@ -39,8 +39,6 @@
 #include "gles_renderstate.h"
 #include "menustate.h"
 #include "d_event.h"
-#include "gamestate.h"
-#include "c_console.h"
 
 #include "i_time.h"
 #include "g_levellocals.h"
@@ -99,7 +97,9 @@ static bool FetchColorMapAvailable()
 
 int FGLRenderer::WindowOutputWanted()
 {
-	bool window = gles_windowframes && mBuffers == mScreenBuffers;
+	// No frame goes to the window directly: the wipes, the screenshots and the menus read the pipeline's last image
+	// (the window frames and the window tail lost it, a wipe started from black)
+	bool window = false;
 	if (mForceFrameTarget)
 	{
 		// the frame a wipe starts in: WipeEndScreen reads the scene texture
@@ -125,11 +125,6 @@ int FGLRenderer::WindowOutputWanted()
 	window = window && (PresentNeutral() || framebuffer->IsHWGammaActive() || (FetchColorMapAvailable() && !mFetchPresentFailed));
 	// The wipe's start screen is the scene texture's last image: a frame through it every half second at 60 fps, and
 	// when the game is about to change its state (a wipe follows that)
-	// Only the level's own frames go to the window, no menu, no console over them: a text screen, an intermission, the
-	// title map and the demos, a menu (new game, load) and the console (map) change the game's state in the same tic as
-	// the key or the timer (ga_worlddone, ga_newgame: no frame in between sees the action), and the wipe that follows
-	// started from the pipeline's last image, black or seconds old. Every frame of those goes through the pipeline.
-	window = window && gamestate == GS_LEVEL && !menu && ConsoleState == c_up;
 	if (window && (gameaction != ga_nothing || ++mFramesSinceTarget >= 30))
 		window = false;
 	if (!window)
@@ -139,11 +134,8 @@ int FGLRenderer::WindowOutputWanted()
 	}
 	if (menu)
 		return 3;
-	// the whole frame: the window's own samples, as many as the scene's (gl_multisample at the start: the window keeps
-	// them, another count from the menu goes through the scene texture at its own until the next start), no effect but
-	// a tonemap drawn in place (this renderer has no SSAO). The frames through the scene texture keep its samples.
-	const int sceneSamples = mScreenBuffers->GetSceneSamples();
-	if (max(sceneSamples, 1) == max(gles.windowSamples, 1) && !(UsePostProcess() && hw_postprocess.NeedsSceneTexture(gl_tilepost && GLPPRenderState::MapsAvailable(), false)))
+	// the whole frame: no MSAA and no effect but a tonemap drawn in place (this renderer has no SSAO)
+	if (mScreenBuffers->GetSceneSamples() <= 1 && !(UsePostProcess() && hw_postprocess.NeedsSceneTexture(gl_tilepost && GLPPRenderState::MapsAvailable(), false)))
 		return 2;
 	return 1;
 }
@@ -325,28 +317,6 @@ void FGLRenderer::ClearTonemapPalette()
 void FGLRenderer::Flush()
 {
 	CopyToBackbuffer(nullptr, true);
-}
-
-// A wipe's end screen: the frame's 2D and the screen stage of the mods' shaders into the scene texture, what Flush
-// has before its copy to the window. Not the copy: the wipe's first frame covers the window before any swap.
-void FGLRenderer::FinishFrameInPipeline()
-{
-	if (mBuffers->WindowFrame())
-	{
-		Flush();
-		return;
-	}
-	mWindowTailWanted = false;
-	screen->Draw2D();
-	twod->Clear();
-	if (UsePostProcess())
-	{
-		if (gl_RenderState.HasPendingBatches()) gl_RenderState.FlushBatches(BB_Immediate);
-		GLPPRenderState renderstate(mBuffers);
-		renderstate.FinalOutputToWindow = false;
-		hw_postprocess.customShaders.Run(&renderstate, "screen");
-	}
-	mBuffers->InvalidateSceneDepth();
 }
 
 //-----------------------------------------------------------------------------

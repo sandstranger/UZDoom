@@ -293,7 +293,6 @@ void FGLRenderer::BindToFrameBuffer(FTexture *tex, bool depthStencil)
 
 void FGLRenderer::BeginFrame()
 {
-	mNext2DCoversScreen = false;	// (set for this frame after BeginFrame only: a 3D frame's 2D must never clear its scene)
 	mScreenBuffers->Setup(screen->mScreenViewport.width, screen->mScreenViewport.height, screen->mSceneViewport.width, screen->mSceneViewport.height);
 	// straight into the window when nothing of the frame needs the scene texture, or from the last pass of its post
 	// process on (gles_postprocess.cpp)

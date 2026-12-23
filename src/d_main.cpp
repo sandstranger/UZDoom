@@ -1511,10 +1511,6 @@ void D_Display ()
 	else
 	{
 		twod->Begin(screen->GetWidth(), screen->GetHeight());
-		// A frame without the 3D view (intermission, cutscenes, the title pages, the full console): its 2D is the whole
-		// picture, nothing of the target's last image is kept - its pass clears the target instead of loading it. On the
-		// phone every frame of the intermission loaded the whole pipeline image (18 MB a frame under ANGLE).
-		screen->NextFrameCoversScreen();
 		switch (gamestate)
 		{
 			case GS_FULLCONSOLE:

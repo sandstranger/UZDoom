@@ -107,7 +107,6 @@ public:
 	void CopyToBackbuffer(const IntRect *bounds, bool applyGamma);
 	void DrawPresentTexture(const IntRect &box, bool applyGamma);
 	void Flush();
-	void FinishFrameInPipeline();	// a wipe's end screen: Flush without the copy to the window
 	void BeginFrame();
 
 	// Window frames (gl_postprocess.cpp): how much of the frame about to be drawn can go into the window (2 all of
@@ -118,7 +117,6 @@ public:
 	bool mWindowTailWanted = false;	// this frame's post process may end in the window (PPRenderState::FinalOutputToWindow)
 	bool mWindowBlurWanted = false;	// the menu's blur may
 	bool ColorMapWindowInPlace();
-	bool mNext2DCoversScreen = false;	// NextFrameCoversScreen: the next Draw2D clears its target first
 	bool mForceFrameTarget = false;	// the frame a wipe starts in: its end screen is read from the pipeline
 	int mFramesSinceTarget = 0;
 	unsigned int mFetchProgram = 0;	// the colour mapping

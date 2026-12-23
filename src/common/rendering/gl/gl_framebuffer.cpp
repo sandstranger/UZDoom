@@ -1227,9 +1227,11 @@ void OpenGLFrameBuffer::CopyScreenToBuffer(int width, int height, uint8_t* scr)
 // The first view into a canvas or camera texture: the texture holds nothing defined yet, so its pass starts with a
 // clear to transparent black (what drivers give a new texture) instead of loading it. Doom CE's three 1x1 shader canvases
 // loaded their new textures after every level start (the title loop's demos: 3 colour loads in the frame).
-// the bound frame buffer's colour cleared to transparent black: whole, whatever the scissor, mask and clear colour
-static void ClearBoundColor()
+static void ClearNewViewTexture(FCanvasTexture* tex)
 {
+	auto hw = tex->SystemTextures.GetHardwareTexture(0, 0);
+	if (!hw || hw->viewContentWritten) return;
+	hw->viewContentWritten = true;
 	GLboolean scissor, mask[4];
 	GLfloat color[4];
 	glGetBooleanv(GL_SCISSOR_TEST, &scissor);
@@ -1242,14 +1244,6 @@ static void ClearBoundColor()
 	glClearColor(color[0], color[1], color[2], color[3]);
 	glColorMask(mask[0], mask[1], mask[2], mask[3]);
 	if (scissor) glEnable(GL_SCISSOR_TEST);
-}
-
-static void ClearNewViewTexture(FCanvasTexture* tex)
-{
-	auto hw = tex->SystemTextures.GetHardwareTexture(0, 0);
-	if (!hw || hw->viewContentWritten) return;
-	hw->viewContentWritten = true;
-	ClearBoundColor();
 }
 
 void OpenGLFrameBuffer::RenderTextureView(FCanvasTexture* tex, std::function<void(IntRect &)> renderFunc, bool depthStencil)
@@ -2090,12 +2084,6 @@ void OpenGLFrameBuffer::Draw2D()
 	if (GLRenderer != nullptr)
 	{
 		GLRenderer->mBuffers->BindCurrentFB();
-		if (GLRenderer->mNext2DCoversScreen)
-		{
-			// a wipe's frame: drawn over its target's last image, which every frame of the wipe loaded whole
-			GLRenderer->mNext2DCoversScreen = false;
-			ClearBoundColor();
-		}
 		::Draw2D(twod, gl_RenderState);
 	}
 }
@@ -2128,9 +2116,6 @@ int OpenGLFrameBuffer::GetShaderCount()
 
 FTexture *OpenGLFrameBuffer::WipeStartScreen()
 {
-	// the frame the wipe starts in goes through the pipeline: WipeEndScreen reads it (a window frame's image is gone
-	// with the swap). The start screen itself is the pipeline's last image (FGLRenderer::WindowOutputWanted).
-	if (GLRenderer != nullptr) GLRenderer->mForceFrameTarget = true;
 	const auto &viewport = screen->mScreenViewport;
 
 	auto tex = new FWrapperTexture(viewport.width, viewport.height, 1);
@@ -2140,8 +2125,7 @@ FTexture *OpenGLFrameBuffer::WipeStartScreen()
 #endif
 	static_cast<FHardwareTexture*>(tex->GetSystemTexture())->Bind(0, false);
 
-	GLRenderer->mBuffers->BindImageFB();	// (not the window of a window frame)
-	PassTrace::Mark("WipeStartScreen");
+	GLRenderer->mBuffers->BindCurrentFB();
 	glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, viewport.left, viewport.top, viewport.width, viewport.height);
 	return tex;
 }
@@ -2154,14 +2138,9 @@ FTexture *OpenGLFrameBuffer::WipeStartScreen()
 //
 //==========================================================================
 
-void OpenGLFrameBuffer::NextFrameCoversScreen()
-{
-	if (GLRenderer != nullptr) GLRenderer->mNext2DCoversScreen = true;
-}
-
 FTexture *OpenGLFrameBuffer::WipeEndScreen()
 {
-	GLRenderer->FinishFrameInPipeline();
+	GLRenderer->Flush();
 	const auto &viewport = screen->mScreenViewport;
 	auto tex = new FWrapperTexture(viewport.width, viewport.height, 1);
 	tex->GetSystemTexture()->CreateTexture(NULL, viewport.width, viewport.height, 0, false, "WipeEndScreen");
@@ -2169,8 +2148,7 @@ FTexture *OpenGLFrameBuffer::WipeEndScreen()
 	glFinish();
 #endif
 	static_cast<FHardwareTexture*>(tex->GetSystemTexture())->Bind(0, false);
-	GLRenderer->mBuffers->BindImageFB();
-	PassTrace::Mark("WipeEndScreen");
+	GLRenderer->mBuffers->BindCurrentFB();
 	glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, viewport.left, viewport.top, viewport.width, viewport.height);
 	return tex;
 }
