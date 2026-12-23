@@ -132,8 +132,11 @@ int FGLRenderer::WindowOutputWanted()
 	}
 	if (menu)
 		return 3;
-	// the whole frame: no MSAA and no effect but a tonemap drawn in place (this renderer has no SSAO)
-	if (mScreenBuffers->GetSceneSamples() <= 1 && !(UsePostProcess() && hw_postprocess.NeedsSceneTexture(gl_tilepost && GLPPRenderState::MapsAvailable(), false)))
+	// the whole frame: the window's own samples, as many as the scene's (gl_multisample at the start: the window keeps
+	// them, another count from the menu goes through the scene texture at its own until the next start), no effect but
+	// a tonemap drawn in place (this renderer has no SSAO). The frames through the scene texture keep its samples.
+	const int sceneSamples = mScreenBuffers->GetSceneSamples();
+	if (max(sceneSamples, 1) == max(gles.windowSamples, 1) && !(UsePostProcess() && hw_postprocess.NeedsSceneTexture(gl_tilepost && GLPPRenderState::MapsAvailable(), false)))
 		return 2;
 	return 1;
 }

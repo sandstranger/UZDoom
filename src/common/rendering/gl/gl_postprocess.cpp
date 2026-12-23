@@ -126,8 +126,12 @@ int FGLRenderer::WindowOutputWanted()
 	}
 	if (menu)
 		return 3;
-	// the whole frame: no MSAA, no effect but color maps drawn in place, no SSAO
-	if (GLPPRenderState::MapsAvailable() && mScreenBuffers->GetSceneSamples() <= 1 && !hw_postprocess.NeedsSceneTexture(gl_tilepost, true))
+	// the whole frame: the window's own samples, as many as the scene's (gl_multisample at the start: the window keeps
+	// them, another count from the menu goes through the pipeline at its own until the next start), no effect but color
+	// maps drawn in place, no SSAO. The frames through the pipeline (effects, the menu, a wipe's start) keep the scene's
+	// samples.
+	const int sceneSamples = mScreenBuffers->GetSceneSamples();
+	if (GLPPRenderState::MapsAvailable() && max(sceneSamples, 1) == max(gl.windowSamples, 1) && !hw_postprocess.NeedsSceneTexture(gl_tilepost, true))
 		return 2;
 	return 1;
 }

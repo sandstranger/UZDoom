@@ -516,6 +516,9 @@ namespace OpenGLESRenderer
 				gles.pFramebufferTexture2DMultisample = gles.pRenderbufferStorageMultisampleRTT = nullptr;
 			}
 		}
+		// the window's own samples (the default framebuffer is bound while the context is set up)
+		gles.windowSamples = 0;
+		glGetIntegerv(GL_SAMPLES, &gles.windowSamples);
 		gles.maxSamples = 0;
 		gles.pRenderbufferStorageMultisample = gles.pBlitFramebuffer = nullptr;
 		if (core3 && glRenderbufferStorageMultisample && glBlitFramebuffer)
@@ -567,10 +570,10 @@ namespace OpenGLESRenderer
 		gles.colorbuffer16f = es3 && (gles.colorbuffer32f || CheckExtension("GL_EXT_color_buffer_half_float"));
 		gles.floatlinear = CheckExtension("GL_OES_texture_float_linear");
 
-		Printf("GLES capabilities%s: BGRA textures %s, sync %s, invalidate %s, discard %s, MSAA render-to-texture %s (max %d), MSAA renderbuffers %s (max %d), float render targets 16f %s 32f %s, float linear %s\n",
+		Printf("GLES capabilities%s: BGRA textures %s, sync %s, invalidate %s, discard %s, MSAA render-to-texture %s (max %d), MSAA renderbuffers %s (max %d), window samples %d, float render targets 16f %s 32f %s, float linear %s\n",
 			gles.angle ? " (ANGLE)" : "", gles.bgraTextures ? "yes" : "no", gles.syncObjects ? "yes" : "no", gles.invalidateFramebuffer ? "yes" : "no",
 			gles.pDiscardFramebuffer ? "yes" : "no", gles.msrtt == 1 ? "EXT" : gles.msrtt == 2 ? "IMG" : "no", gles.msrttMaxSamples,
-			gles.msaaRenderbuffers ? "yes" : "no", gles.maxSamples, gles.colorbuffer16f ? "yes" : "no", gles.colorbuffer32f ? "yes" : "no",
+			gles.msaaRenderbuffers ? "yes" : "no", gles.maxSamples, gles.windowSamples, gles.colorbuffer16f ? "yes" : "no", gles.colorbuffer32f ? "yes" : "no",
 			gles.floatlinear ? "yes" : "no");
 
 		setGlVersion(glVersion);

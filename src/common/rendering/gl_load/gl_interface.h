@@ -54,6 +54,7 @@ struct RenderContext
 	void *pFramebufferTexture2DMultisample;	// glFramebufferTexture2DMultisample{EXT,IMG}
 	void *pRenderbufferStorageMultisampleRTT;	// glRenderbufferStorageMultisample{EXT,IMG} (the RTT-compatible one)
 	int msaaMaxSamples;		// multisampled renderbuffers: highest count every scene format supports
+	int windowSamples;		// the window surface's own samples (sdlglvideo.cpp: gl_multisample on the system's driver), 0 none
 	bool angle;				// the GLES driver is ANGLE (GL_RENDERER / GL_VERSION name it)
 	// GL_EXT_buffer_storage (GLES): buffers mapped once for their whole lifetime. Used WITHOUT
 	// GL_MAP_COHERENT_BIT: the written ranges are flushed explicitly (glFlushMappedBufferRange),

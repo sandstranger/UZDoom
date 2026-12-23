@@ -215,6 +215,9 @@ static void LoadESCapabilities()
 		gl.pFramebufferTexture2DMultisample = gl.pRenderbufferStorageMultisampleRTT = nullptr;
 	}
 	gl.msaaMaxSamples = MaxSceneRenderbufferSamples();
+	// the window's own samples (the default framebuffer is bound while the context is set up)
+	gl.windowSamples = 0;
+	glGetIntegerv(GL_SAMPLES, &gl.windowSamples);
 
 	// Persistent buffer mappings. Not exposed as RFL_BUFFER_STORAGE: that flag makes the scene code
 	// write vertices and lights at any time, even between draws, which needs coherent mappings. Here
@@ -283,9 +286,9 @@ static void LoadESCapabilities()
 	glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
 	bindless = false;
 
-	Printf("OpenGL ES %d.%d context%s, GLES 3.2 renderer; float16 targets %s, float32 targets %s, float32 filtering %s, MSAA render-to-texture %s (max %d), MSAA renderbuffers max %d\n",
+	Printf("OpenGL ES %d.%d context%s, GLES 3.2 renderer; float16 targets %s, float32 targets %s, float32 filtering %s, MSAA render-to-texture %s (max %d), MSAA renderbuffers max %d, window samples %d\n",
 		gl.esphysical / 100, (gl.esphysical / 10) % 10, gl.angle ? " (ANGLE)" : "", gl.colorbuffer16f ? "yes" : "no", gl.colorbuffer32f ? "yes" : "no", gl.floatlinear ? "yes" : "no",
-		gl.msrtt == 1 ? (gl.msrtt2 ? "EXT 2" : "EXT") : gl.msrtt == 2 ? "IMG" : "no", gl.msrttMaxSamples, gl.msaaMaxSamples);
+		gl.msrtt == 1 ? (gl.msrtt2 ? "EXT 2" : "EXT") : gl.msrtt == 2 ? "IMG" : "no", gl.msrttMaxSamples, gl.msaaMaxSamples, gl.windowSamples);
 	Printf("Dynamic buffers: %s, written ranges flushed explicitly\n", gl.bufferstorage ? "persistently mapped (EXT_buffer_storage)" : "mapped per use");
 }
 
