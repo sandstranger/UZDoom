@@ -115,6 +115,12 @@
 */
 #pragma once
 
+#ifdef UZD_ZLIB_NG
+/* Android: the zlib API comes from the app's zlib-ng (libraries/miniz/CMakeLists.txt, MINIZ_NO_ZLIB_COMPATIBLE_NAMES):
+   its zlib.h with every file that includes this one */
+#include <zlib.h>
+#endif
+
 
 
 /* Defines to completely disable specific portions of miniz.c: 
