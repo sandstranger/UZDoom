@@ -39,6 +39,7 @@
 #include "gles_renderstate.h"
 #include "menustate.h"
 #include "d_event.h"
+#include "gamestate.h"
 
 #include "i_time.h"
 #include "g_levellocals.h"
@@ -123,6 +124,10 @@ int FGLRenderer::WindowOutputWanted()
 	window = window && (PresentNeutral() || framebuffer->IsHWGammaActive() || (FetchColorMapAvailable() && !mFetchPresentFailed));
 	// The wipe's start screen is the scene texture's last image: a frame through it every half second at 60 fps, and
 	// when the game is about to change its state (a wipe follows that)
+	// Only the level's frames go to the window: a text screen, an intermission, the title and the demos end by a key the
+	// same tic changes the state in (ga_worlddone, ga_newgame: no frame in between sees the action), and the wipe that
+	// follows then started from the pipeline's last image, black or seconds old - every frame of them goes through it
+	window = window && (gamestate == GS_LEVEL || gamestate == GS_TITLELEVEL);
 	if (window && (gameaction != ga_nothing || ++mFramesSinceTarget >= 30))
 		window = false;
 	if (!window)
