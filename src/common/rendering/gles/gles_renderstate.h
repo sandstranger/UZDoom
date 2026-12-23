@@ -91,7 +91,10 @@ class FGLRenderState final : public FRenderState
 		size_t regionPos = 0;
 		bool persistentFailed = false;
 	};
-	static constexpr int STREAM_FRAMES = 3;
+	// four regions, as the pipeline buffers (HW_MAX_PIPELINE_BUFFERS): with a triple buffered swap chain the GPU can
+	// still read a frame three frames back, a third region's fence not signalled yet sent the frame's streams
+	// through the orphaned buffers
+	static constexpr int STREAM_FRAMES = 4;
 	void *mStreamFences[STREAM_FRAMES] = {};	// GLsync of the last frame that wrote each region
 	int mStreamFrame = 0;
 	bool mStreamFrameWritten = false;
