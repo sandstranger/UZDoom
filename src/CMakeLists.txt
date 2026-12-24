@@ -1381,6 +1381,13 @@ endif()
 target_include_directories( zdoom PRIVATE ${CMAKE_BINARY_DIR} )
 
 set_source_files_properties( ${FASTMATH_SOURCES} PROPERTIES COMPILE_FLAGS ${ZD_FASTMATH_FLAG} )
+# Android: the whole engine is built with fast math, not the list above only. NaN and infinity are kept: the game
+# logic's isnan/isinf and x != x guards stay. Target options follow CMAKE_<LANG>_FLAGS, so both -ffp-contract=off of
+# the global flags lose to these (the last option wins). A file of the list above gets ZD_FASTMATH_FLAG after them
+# and is built as before. The libraries and the subdirectories (FreeType, HarfBuzz, trex) keep their own flags.
+if( ANDROID )
+	target_compile_options( zdoom PRIVATE -ffast-math -ffp-contract=fast -fno-finite-math-only )
+endif()
 set_source_files_properties( xlat/parse_xlat.cpp PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/xlat_parser.c" )
 set_source_files_properties( common/engine/sc_man.cpp PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/sc_man_scanner.h" )
 set_source_files_properties( ${NOT_COMPILED_SOURCE_FILES} PROPERTIES HEADER_FILE_ONLY TRUE )
