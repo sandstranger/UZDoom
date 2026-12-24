@@ -22,6 +22,9 @@
 */
 
 #define STB_IMAGE_IMPLEMENTATION
+#if defined(__ANDROID__) && defined(__aarch64__)
+#define STBI_NEON	// stb_image's own NEON for the JPEG paths that are SSE2 on x86 (it does not switch it on by itself)
+#endif
 #define STBI_NO_STDIO
 // Undefine formats we do not want to support here.
 //#define STBI_NO_PNG we need PNG for 16 bit channel images. Regular ones still use our own, more flexible decoder.

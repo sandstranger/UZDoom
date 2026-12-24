@@ -160,6 +160,11 @@ if( X64 )
 	set( HAVE_MMX 1 )
 endif( X64 )
 
+# Android's arm64: the hqNx "MMX" scalers too, their SSE2 form on NEON through the app's sse2neon (hqnx_asm.h)
+if( ANDROID AND "${ANDROID_ABI}" STREQUAL "arm64-v8a" )
+	set( HAVE_MMX 1 )
+endif()
+
 CHECK_CXX_SOURCE_COMPILES("#include <ppl.h>
 	int main() { concurrency::parallel_for(0, 1, 1, [](int) { } ); }"
 	HAVE_PARALLEL_FOR)
@@ -502,7 +507,7 @@ if( HAVE_MMX )
 		common/thirdparty/hqnx_asm/hq4x_asm.cpp
 		common/thirdparty/hqnx_asm/hqnx_asm_Image.cpp)
 
-	if( COMPILER_ID STREQUAL "GNU" )
+	if( COMPILER_ID STREQUAL "GNU" AND X64 )
 		set_source_files_properties(
 			common/thirdparty/hqnx_asm/hq2x_asm.cpp
 			common/thirdparty/hqnx_asm/hq3x_asm.cpp

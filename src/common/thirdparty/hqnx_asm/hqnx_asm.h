@@ -26,6 +26,7 @@
 #endif // _MSC_VER
 
 #include "hqnx_asm_Image.h"
+#include "sse2neon_arm64.h"	// UZD_SSE2NEON: Android's arm64 takes the SSE2 form below on NEON
 
 // IMPORTANT NOTE!
 // The following is not a generic vectorized math class
@@ -33,12 +34,14 @@
 // To re-implement this class for different platform you need check very carefully
 // the Intel C++ Intrinsic Reference at http://software.intel.com/file/18072/
 
-#if defined _MSC_VER && defined _M_X64
+#if (defined _MSC_VER && defined _M_X64) || defined UZD_SSE2NEON
 
 // Implementation via SSE2 intrinsics
 // MSVC doesn't support MMX intrinsics on x64
 
+#ifndef UZD_SSE2NEON
 #include <emmintrin.h>
+#endif
 
 class hq_vec
 {

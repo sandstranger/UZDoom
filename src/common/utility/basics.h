@@ -123,5 +123,8 @@ static inline void PrefetchL3(const void* Address)
 {
 #if defined(_M_X64) || defined(__x86_64__) || defined(__amd64__) || defined(__amd64) || defined(__x86_64__) || defined(__x86_64)
 	_mm_prefetch(static_cast<const char*>(Address), _MM_HINT_T1);
+#elif defined(__ANDROID__) && defined(__aarch64__)
+	// what sse2neon makes of _mm_prefetch( _MM_HINT_T1 ), without its header in every file that includes this one
+	__builtin_prefetch(Address, 0, 2);
 #endif
 }

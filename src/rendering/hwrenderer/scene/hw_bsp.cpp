@@ -39,6 +39,7 @@
 #ifdef ARCH_IA32
 #include <immintrin.h>
 #endif // ARCH_IA32
+#include "sse2neon_arm64.h"	// UZD_SSE2NEON: _mm_pause for the worker thread's empty queue (it spun without one on arm64)
 
 CVAR(Bool, gl_multithread, true, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
 
@@ -123,7 +124,7 @@ void HWDrawInfo::WorkerThread()
 		auto job = jobQueue.GetJob();
 		if (job == nullptr)
 		{
-#ifdef ARCH_IA32
+#if defined(ARCH_IA32) || defined(UZD_SSE2NEON)
 			// The queue is empty. But yielding would be too costly here and possibly cause further delays down the line if the thread is halted.
 			// So instead add a few pause instructions and retry immediately.
 			_mm_pause();

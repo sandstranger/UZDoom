@@ -16,7 +16,11 @@
 #include <unordered_map>
 #include <vector>
 
-#if defined(__SSE2__) || defined(_M_X64)
+#if defined(__ANDROID__) && defined(__aarch64__)
+// Android's arm64: the same intrinsics on NEON through the app's sse2neon (on the include path of every engine)
+#include "sse2neon.h"
+#define USE_SSE2
+#elif defined(__SSE2__) || defined(_M_X64)
 #include <immintrin.h>
 #define USE_SSE2
 #endif

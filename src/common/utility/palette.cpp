@@ -103,12 +103,16 @@ int PTM_BestColor (const uint32_t *pal_in, int r, int g, int b, bool reverselook
 	return bestcolor;
 }
 
-#if defined(_M_X64) || defined(_M_IX86) || defined(__i386__) || defined(__amd64__)
+#include "sse2neon_arm64.h"	// UZD_SSE2NEON: DoBlending_SSE2 on NEON
+
+#if defined(_M_X64) || defined(_M_IX86) || defined(__i386__) || defined(__amd64__) || defined(UZD_SSE2NEON)
 
 #ifdef _MSC_VER
 #include <intrin.h>
 #endif
+#ifndef UZD_SSE2NEON
 #include <emmintrin.h>
+#endif
 
 static void DoBlending_SSE2(const PalEntry *from, PalEntry *to, int count, int r, int g, int b, int a)
 {
@@ -122,7 +126,7 @@ static void DoBlending_SSE2(const PalEntry *from, PalEntry *to, int count, int r
 
 	unaligned = ((size_t)from | (size_t)to) & 0xF;
 
-#if defined(__amd64__) || defined(_M_X64)
+#if defined(__amd64__) || defined(_M_X64) || defined(UZD_SSE2NEON)
 	int64_t color;
 
 	blending256 = _mm_set_epi64x(0x10001000100ll, 0x10001000100ll);
@@ -209,7 +213,7 @@ void DoBlending (const PalEntry *from, PalEntry *to, int count, int r, int g, in
 		}
 		return;
 	}
-#if defined(_M_X64) || defined(_M_IX86) || defined(__i386__) || defined(__amd64__)
+#if defined(_M_X64) || defined(_M_IX86) || defined(__i386__) || defined(__amd64__) || defined(UZD_SSE2NEON)
 	else if (count >= 4)
 	{
 		int not3count = count & ~3;

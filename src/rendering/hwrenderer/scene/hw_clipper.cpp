@@ -29,6 +29,10 @@
 #include <immintrin.h>
 #define USE_SSE2
 #endif
+#include "sse2neon_arm64.h"	// UZD_SSE2NEON: PointToPseudoPitch in single precision on NEON, as on x86
+#ifdef UZD_SSE2NEON
+#define USE_SSE2
+#endif
 
 unsigned Clipper::starttime;
 
