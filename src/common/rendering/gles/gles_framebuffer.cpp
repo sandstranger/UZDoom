@@ -392,14 +392,12 @@ void OpenGLFrameBuffer::Swap()
 	Finish.Reset();
 	Finish.Clock();
 
-	mVertexData->DropSync();
-	gl_RenderState.EndStreamFrame();	// fence of the instance/index stream region this frame wrote
-
 	FPSLimit();
 	SwapBuffers();
 
-	mVertexData->NextPipelineBuffer();
-	mVertexData->WaitSync();
+	// No render pass is open here: the fence of the frame just shown, then the next frame's pipeline buffer. Nothing
+	// waits for the GPU: what it still reads when the frame comes to write it gets fresh storage (FFlatVertexBuffer).
+	mVertexData->Presented();
 	gl_RenderState.BeginStreamFrame();
 
 	Finish.Unclock();
@@ -515,11 +513,10 @@ void OpenGLFrameBuffer::SetSceneRenderTarget(bool useSSAO)
 void OpenGLFrameBuffer::WaitForCommands(bool finish)
 {
 #ifdef __ANDROID__
-	// No glFinish on the phone: it ends the tile pass and waits for the whole GPU. The callers (a level's geometry
-	// copied into every pipeline buffer, the save picture) rewrite the buffers of frames still drawing; those frames'
-	// fences went to the GPU with their swaps, so waiting on them flushes nothing. The light, bone and viewpoint
-	// buffers turn with the same frames.
-	if (mVertexData) mVertexData->WaitAllSyncs();
+	// No glFinish on the phone, and no wait at all: a finish ends the tile pass and stalls the CPU for the whole GPU.
+	// The callers (a level's geometry copied into every pipeline buffer, the save picture) rewrite buffers frames
+	// still draw from: those buffers get fresh storage, the GPU keeps the old one.
+	if (mVertexData) mVertexData->ReleaseBusyBuffers();
 #else
 	glFinish();
 #endif

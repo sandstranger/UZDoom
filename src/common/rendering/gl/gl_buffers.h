@@ -57,6 +57,9 @@ protected:
 	bool mStagedImmutable = false;
 	bool mStagedPersistentFailed = false;
 	bool AllocateStagedPersistent(size_t capacity);
+	// GPUOrphan: the next upload goes into new storage, with the first mStagedKeep bytes of the CPU copy
+	bool mStagedOrphan = false;
+	size_t mStagedKeep = 0;
 	size_t mTrackedBytes = 0;	// counted in sBufferBytes
 	void TrackStorage(size_t bytes) { sBufferBytes = sBufferBytes - mTrackedBytes + bytes; mTrackedBytes = bytes; }
 public:
@@ -99,7 +102,8 @@ protected:
 	void Unlock() override;
 
 	void GPUDropSync() override;
-	void GPUWaitSync() override;
+	bool GPUSyncDone() override;
+	void GPUOrphan(size_t keepBytes) override;
 public:
 	void Bind();
 

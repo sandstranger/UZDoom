@@ -76,7 +76,8 @@ void FLightBuffer::Clear()
 
 	mPipelinePos++;
 	mPipelinePos %= mPipelineNbr;
-	HW_TakePipelineSlot(mSlotFrame[mPipelinePos]);
+	// a slot the GPU may still read: fresh storage for it, no wait (the frame writes all it draws from)
+	if (HW_TakePipelineSlot(mSlotFrame[mPipelinePos], true)) mBufferPipeline[mPipelinePos]->GPUOrphan(0);
 
 	mBuffer = mBufferPipeline[mPipelinePos];
 }

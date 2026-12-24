@@ -84,7 +84,7 @@ class FGLRenderState final : public FRenderState
 		size_t capacity = 0;
 		size_t pos = 0;
 		// GL_EXT_buffer_storage (OpenGL ES): one persistent, non-coherent mapping split into
-		// STREAM_FRAMES regions, one per frame in flight (fenced, see BeginStreamFrame)
+		// STREAM_FRAMES regions, one per frame in flight (see StreamRegionFree)
 		unsigned int persistentId = 0;
 		char *persistentMap = nullptr;
 		size_t regionSize = 0;
@@ -95,10 +95,12 @@ class FGLRenderState final : public FRenderState
 	// still read a frame three frames back, a third region's fence not signalled yet sent the frame's streams
 	// through the orphaned buffers
 	static constexpr int STREAM_FRAMES = 4;
-	void *mStreamFences[STREAM_FRAMES] = {};	// GLsync of the last frame that wrote each region
+	int64_t mStreamRegionFrame[STREAM_FRAMES] = { -1, -1, -1, -1 };	// the frame that last wrote each region, -1: none
 	int mStreamFrame = 0;
 	bool mStreamFrameWritten = false;
-	bool mStreamFrameUsable = true;			// this frame's region is free (its fence signalled)
+	bool mStreamFrameAsked = false;			// this frame's region was asked for
+	bool mStreamFrameUsable = true;			// and is free: the GPU is done with the frame that wrote it last
+	bool StreamRegionFree();
 	bool PersistentStreamsAvailable();
 	size_t UploadPersistentStream(StreamBuffer &buf, unsigned int target, size_t regionSize, const void *data, size_t bytes);
 	StreamBuffer mInstanceStream, mIndexStream, mIndirectStream;
@@ -129,7 +131,6 @@ protected:
 public:
 	void ReleaseBatchResources();
 	// Frame boundaries for the instance/index stream regions: around the buffer swap.
-	void EndStreamFrame();
 	void BeginStreamFrame();
 
 	FGLRenderState()

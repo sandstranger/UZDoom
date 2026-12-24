@@ -63,6 +63,7 @@ GLBuffer::~GLBuffer()
 {
 	sLiveBuffers--;
 	TrackStorage(0);
+	if (mGLSync != nullptr) glDeleteSync(mGLSync);
 	if (mBufferId != 0)
 	{
 		// glUnmapBuffer on a buffer that is not mapped is GL_INVALID_OPERATION (the 2D drawer's
@@ -91,8 +92,9 @@ void GLBuffer::Bind()
 // staging copy shared by the flat vertex data's pipeline buffers, Upload
 // records the written ranges and Unmap copies them in - through unsynchronized
 // range mappings, like the full-buffer mapping this replaces (the pipeline
-// fences keep the GPU off a buffer that is written). The GPU storage grows with
-// what the frames use instead of being allocated at the full logical size.
+// frames take turns over them, and one the GPU still reads gets new storage:
+// GPUOrphan). The GPU storage grows with what the frames use instead of being
+// allocated at the full logical size.
 //
 //===========================================================================
 
@@ -263,10 +265,15 @@ void GLBuffer::FlushStaged()
 	for (auto &range : dirty) end = std::max(end, range.first + range.second);
 	end = std::min(end, buffersize);
 
+	// GPUOrphan: the GPU keeps the storage it still reads, this upload and the kept data go into new storage
+	const bool orphan = mStagedOrphan && mCapacity != 0;
+	mStagedOrphan = false;
+	if (orphan) end = std::max(end, std::min(mStagedKeep, buffersize));
+
 	Bind();
-	if (end > mCapacity)
+	if (end > mCapacity || orphan)
 	{
-		size_t capacity = std::max(std::max(end, mCapacity * 2), StagedMinCapacity);
+		size_t capacity = end > mCapacity ? std::max(std::max(end, mCapacity * 2), StagedMinCapacity) : mCapacity;
 		capacity = std::min((capacity + 0xffff) & ~size_t(0xffff), buffersize);
 		const bool persistent = gl.esversion > 0 && gl.bufferstorage && gl_es_persistent_buffers && !mStagedPersistentFailed;
 		if (!persistent || !AllocateStagedPersistent(capacity))
@@ -511,26 +518,11 @@ void GLBuffer::Resize(size_t newsize)
 	}
 }
 
-// Until the GPU is done with the frame that last drew from this pipeline buffer: the buffer is written right after,
-// through a persistent mapping or an unsynchronized one, and the light, bone and viewpoint data of that frame turn with
-// it. The old wait gave up after 16 + 50 ms, deleted the fence and let the CPU overwrite what a slow frame (a level
-// start, a heavy view) still read. No flush: GPUDropSync comes right before the swap, which sends the fence; after a
-// second of waiting the flush flag goes on all the same, so a fence that somehow missed its swap can't hang the game.
-void GLBuffer::GPUWaitSync()
-{
-	if (mGLSync != nullptr)
-	{
-		for (int step = 0;; step++)
-		{
-			const GLenum status = glClientWaitSync(mGLSync, step < 20 ? 0 : GL_SYNC_FLUSH_COMMANDS_BIT, 50 * 1000 * 1000);
-			if (status != GL_TIMEOUT_EXPIRED) break;	// signalled, or GL_WAIT_FAILED: the context is gone
-			if (step == 20) Printf(TEXTCOLOR_YELLOW "GPUWaitSync: a frame is still on the GPU after a second, waiting on\n");
-		}
-		glDeleteSync(mGLSync);
-		mGLSync = nullptr;
-	}
-}
+// The frame fences of the pipeline buffers (FFlatVertexBuffer), for tile GPUs: nothing here waits for the GPU, flushes
+// the context or ends a render pass.
 
+// Right after the swap, where no render pass is open: the fence of the frame that was just shown. The next swap sends
+// it to the GPU, nobody asks for it before.
 void GLBuffer::GPUDropSync()
 {
 	if (mGLSync != nullptr)
@@ -539,6 +531,53 @@ void GLBuffer::GPUDropSync()
 	}
 
 	mGLSync = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+}
+
+// One question: no timeout, so the call returns at once, and no GL_SYNC_FLUSH_COMMANDS_BIT, so it sends nothing. A
+// fence the GPU has not passed is asked again in the next frame.
+bool GLBuffer::GPUSyncDone()
+{
+	if (mGLSync == nullptr) return true;
+	const GLenum status = glClientWaitSync(mGLSync, 0, 0);
+	if (status != GL_ALREADY_SIGNALED && status != GL_CONDITION_SATISFIED) return false;
+	glDeleteSync(mGLSync);
+	mGLSync = nullptr;
+	return true;
+}
+
+// The GPU still reads this buffer and a frame is about to write it: no wait, the frame gets storage of its own and the
+// old one lives on until the draws that read it are done (the GL keeps a deleted or respecified buffer's storage for
+// them).
+void GLBuffer::GPUOrphan(size_t keepBytes)
+{
+	if (mStaging)
+	{
+		// the next upload makes the storage and fills it from the CPU copy (FlushStaged)
+		mStagedOrphan = true;
+		mStagedKeep = keepBytes;
+		return;
+	}
+	if (mBufferId == 0 || buffersize == 0 || nomap) return;
+	if (mPersistent)
+	{
+#ifndef __ANDROID__
+		// Desktop OpenGL only (GL_ARB_buffer_storage, no such buffer on OpenGL ES): coherent storage that holds the
+		// level's geometry and that its users keep pointers into, it can't be replaced here. The GPU gets 50 ms.
+		if (mGLSync != nullptr) glClientWaitSync(mGLSync, 0, 50 * 1000 * 1000);
+#endif
+		return;
+	}
+	if (mImmutable)
+	{
+		// glBufferStorage storage can't be respecified: a new buffer object, mapped for good like the old one
+		SetData(buffersize, nullptr, BufferUsageType::Persistent);
+	}
+	else if (map == nullptr)
+	{
+		Bind();
+		glBufferData(mUseType, buffersize, nullptr, GL_STREAM_DRAW);
+		InvalidateBufferState();
+	}
 }
 
 //===========================================================================

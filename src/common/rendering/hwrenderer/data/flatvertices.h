@@ -85,11 +85,22 @@ public:
 	int mPipelineNbr;
 	int mPipelinePos = 0;
 
-	// The frames as the pipeline counts them (one a swap: NextPipelineBuffer) and the frame whose fence each pipeline
-	// buffer holds (GPUDropSync before its swap; -1 once waited for). The light, bone and viewpoint buffers turn slots
-	// of their own and wait here for the frame that last wrote the slot they take (WaitForFrame, HW_TakePipelineSlot).
-	int64_t mFrameSerial = 0;
-	int64_t mFenceFrame[HW_MAX_PIPELINE_BUFFERS];
+	// The frames the GPU is done with, for everything a frame writes that earlier frames may still read: these pipeline
+	// buffers, the light, bone and viewpoint buffers (HW_TakePipelineSlot) and the render state's stream regions.
+	// Written for tile GPUs: nothing ends a render pass, flushes or waits.
+	// - Presented(), right after the swap where no pass is open: the fence of the frame that was just shown (held by the
+	//   pipeline buffer it wrote), then the next frame and its buffer.
+	// - The fences are asked once a frame, at the first question of that frame (FrameDone), which is before its first
+	//   pass: oldest first, with no timeout and no flush.
+	// - What the GPU may still read is neither written nor waited for: it gets fresh storage (IBuffer::GPUOrphan) or
+	//   the frame takes another path (the stream regions).
+	int64_t mFrameSerial = 0;							// the frame being recorded, one a swap
+	int64_t mDoneFrame = -1;							// the GPU is done with the frames up to this one
+	int64_t mPolledFrame = -1;							// the frame that asked the fences last
+	int64_t mFenceFrame[HW_MAX_PIPELINE_BUFFERS];		// the frame whose fence each pipeline buffer holds, -1: none
+	int64_t mBufferFrame[HW_MAX_PIPELINE_BUFFERS];		// the frame that last wrote each pipeline buffer, -1: none
+	// a pipeline buffer got fresh storage: what the level keeps about its contents (the plane heights) is void
+	void (*mPipelineBufferReset)(int pipelinePos) = nullptr;
 
 	IVertexBuffer* mVertexBuffer;
 	IVertexBuffer *mVertexBufferPipeline[HW_MAX_PIPELINE_BUFFERS];
@@ -151,17 +162,9 @@ public:
 		mCurIndex = mIndex;
 	}
 
-	void NextPipelineBuffer()
-	{
-		mFrameSerial++;
-		mPipelinePos++;
-		mPipelinePos %= mPipelineNbr;
-
-		mVertexBuffer = mVertexBufferPipeline[mPipelinePos];
-	}
-
 	void Map()
 	{
+		TakeBuffer();
 		mMapStart = mCurIndex;
 		mVertexBuffer->Map();
 	}
@@ -173,48 +176,72 @@ public:
 		mVertexBuffer->Unmap();
 	}
 
-	void DropSync()
-	{
-		mVertexBuffer->GPUDropSync();
-		mFenceFrame[mPipelinePos] = mFrameSerial;
-	}
-
-	void WaitSync()
-	{
-		mVertexBuffer->GPUWaitSync();
-		mFenceFrame[mPipelinePos] = -1;
-	}
-
 	int64_t FrameSerial() const
 	{
 		return mFrameSerial;
 	}
 
-	// Until the GPU is done with 'frame' (and the frames before it): the fences of the pipeline buffers of those frames
-	// still pending. Their swaps sent them, the wait flushes nothing. The frame in progress has no fence yet.
-	void WaitForFrame(int64_t frame)
+	// Right after the swap, no render pass open: the frame that was shown gets its fence, the next one its buffer
+	void Presented()
 	{
-		for (int n = 0; n < mPipelineNbr; n++)
+		mVertexBuffer->GPUDropSync();
+		mFenceFrame[mPipelinePos] = mFrameSerial;
+
+		mFrameSerial++;
+		mPipelinePos++;
+		mPipelinePos %= mPipelineNbr;
+		mVertexBuffer = mVertexBufferPipeline[mPipelinePos];
+	}
+
+	// The GPU is done with 'frame' and the frames before it. The fences are asked at the first call of a frame only:
+	// each pending one once, oldest first up to the first the GPU has not passed, no timeout, no flush.
+	bool FrameDone(int64_t frame)
+	{
+		if (mPolledFrame != mFrameSerial)
 		{
-			if (mFenceFrame[n] >= 0 && mFenceFrame[n] <= frame)
+			mPolledFrame = mFrameSerial;
+			for (int i = 0; i < mPipelineNbr; i++)
 			{
-				mVertexBufferPipeline[n]->GPUWaitSync();
+				const int n = (mPipelinePos + i) % mPipelineNbr;	// the buffer of the oldest frame first
+				if (mFenceFrame[n] < 0) continue;
+				if (!mVertexBufferPipeline[n]->GPUSyncDone()) break;
+				if (mFenceFrame[n] > mDoneFrame) mDoneFrame = mFenceFrame[n];
 				mFenceFrame[n] = -1;
 			}
 		}
+		return frame <= mDoneFrame;
 	}
 
-	// every pipeline buffer's last frame done on the GPU: their fences went out with those frames' swaps, waiting on
-	// them flushes nothing (WaitForCommands on Android, in place of a glFinish)
-	void WaitAllSyncs()
+	// Before the frame's first write into its pipeline buffer: the GPU still on the frame that wrote it last (it is
+	// several frames behind) - no wait, the buffer gets fresh storage and the old one stays the GPU's.
+	void TakeBuffer()
+	{
+		if (mBufferFrame[mPipelinePos] == mFrameSerial) return;
+		if (mBufferFrame[mPipelinePos] >= 0 && !FrameDone(mBufferFrame[mPipelinePos])) OrphanBuffer(mPipelinePos);
+		mBufferFrame[mPipelinePos] = mFrameSerial;
+	}
+
+	// Every pipeline buffer the GPU may still read gets fresh storage, this frame's own included once it was written:
+	// before a write into all of them (a level's geometry, the resized quads) and before a second scene in a frame
+	// (the save picture). The desktop's glFinish is for this; here nothing waits and nothing is flushed.
+	void ReleaseBusyBuffers()
 	{
 		for (int n = 0; n < mPipelineNbr; n++)
 		{
-			mVertexBufferPipeline[n]->GPUWaitSync();
-			mFenceFrame[n] = -1;
+			if (mBufferFrame[n] >= 0 && !FrameDone(mBufferFrame[n])) OrphanBuffer(n);
 		}
 	}
 
+private:
+	void OrphanBuffer(int n)
+	{
+		// all the vertices so far are kept: the level's and what this frame has written
+		mVertexBufferPipeline[n]->GPUOrphan(mCurIndex * sizeof(FFlatVertex));
+		mBufferFrame[n] = -1;
+		if (mPipelineBufferReset != nullptr) mPipelineBufferReset(n);
+	}
+
+public:
 	int GetPipelinePos()
 	{
 		return mPipelinePos;
@@ -222,9 +249,10 @@ public:
 };
 
 // A light, bone or viewpoint buffer takes the slot whose frame is 'slotFrame' (the frame that last wrote it, -1 for
-// none) for the frame in progress: waits for that frame when the GPU may still read it, then marks the slot with the
-// frame in progress. They turn a slot each Clear: once a frame the slot's frame is done (the swap waited for it), a
-// second Clear in a frame (a save picture, the lightmap slices) would otherwise take a slot a frame still in flight reads.
-void HW_TakePipelineSlot(int64_t &slotFrame);
+// none) for the frame in progress and marks it with that frame. True: the GPU may still read what the slot holds - an
+// earlier frame it is not done with, or this frame's own draws when the slot comes round again within the frame
+// ('turned': the buffer moved on to this slot; a save picture and the lightmap slices clear more than once a frame).
+// The caller then gives the slot's buffer fresh storage (IBuffer::GPUOrphan), nothing waits for the GPU.
+bool HW_TakePipelineSlot(int64_t &slotFrame, bool turned);
 
 #endif

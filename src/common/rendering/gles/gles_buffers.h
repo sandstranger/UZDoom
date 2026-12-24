@@ -59,6 +59,9 @@ protected:
 	bool mStagedImmutable = false;
 	bool mStagedPersistentFailed = false;
 	bool AllocateStagedPersistent(size_t capacity);
+	// GPUOrphan: the next upload goes into new storage, with the first mStagedKeep bytes of the CPU copy
+	bool mStagedOrphan = false;
+	size_t mStagedKeep = 0;
 	std::mutex mDirtyLock;
 	std::vector<std::pair<size_t, size_t>> mDirty;	// written ranges not on the GPU yet
 	void FlushStaged();
@@ -75,7 +78,8 @@ protected:
 	void Unlock() override;
 
 	void GPUDropSync() override;
-	void GPUWaitSync() override;
+	bool GPUSyncDone() override;
+	void GPUOrphan(size_t keepBytes) override;
 public:
 	void Bind();
 	void Upload(size_t start, size_t end) override;

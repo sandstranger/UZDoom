@@ -110,8 +110,17 @@ public:
 	virtual void Unmap() {}
 	void *Memory() { return map; }
 	size_t Size() { return buffersize; }
+
+	// The frame fences of the flat vertex data's pipeline buffers, for tile GPUs (FFlatVertexBuffer has the order of
+	// things). Nothing here waits, flushes or ends a render pass.
+	// The fence of the frame that just went to the screen: made right after the swap, where no render pass is open.
 	virtual void GPUDropSync() {}
-	virtual void GPUWaitSync() {}
+	// Asks that fence once, with no timeout and no flush. True: the GPU is past it (or there is none).
+	virtual bool GPUSyncDone() { return true; }
+	// Fresh storage for a buffer whose data the GPU may still read: the old storage stays the GPU's until its draws
+	// are done. The first keepBytes are data that must be there again (a staged buffer uploads them from its CPU copy
+	// with its next upload); the rest is written anew by the frame.
+	virtual void GPUOrphan(size_t keepBytes) {}
 };
 
 class IVertexBuffer : virtual public IBuffer

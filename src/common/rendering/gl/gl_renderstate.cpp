@@ -769,9 +769,9 @@ bool FGLRenderState::InstanceLightIndexSupported()
 }
 
 // Instance/index streams. With GL_EXT_buffer_storage (OpenGL ES) the data goes into a
-// persistent, non-coherent mapping: one region per frame in flight, guarded by a fence of
-// its own (BeginStreamFrame), each upload a memcpy plus an explicit flush of its range - no
-// driver copies, no mapping calls. Otherwise (or when this frame's region is full) a buffer
+// persistent, non-coherent mapping: one region per frame in flight, written again when the
+// GPU is done with its frame (StreamRegionFree), each upload a memcpy plus an explicit flush of
+// its range - no driver copies, no mapping calls. Otherwise (or when this frame's region is full) a buffer
 // that is only ever appended to and orphaned when full (glBufferData with no data), written
 // through unsynchronized range mappings: a range that was never written in this storage is
 // nothing the GPU may still read, so neither a wait nor a driver copy of a buffer that pending
@@ -785,7 +785,7 @@ bool FGLRenderState::PersistentStreamsAvailable()
 
 size_t FGLRenderState::UploadPersistentStream(StreamBuffer &buf, unsigned int target, size_t regionSize, const void *data, size_t bytes)
 {
-	if (buf.persistentFailed || !mStreamFrameUsable || bytes > regionSize) return SIZE_MAX;
+	if (buf.persistentFailed || bytes > regionSize || !StreamRegionFree()) return SIZE_MAX;
 	if (buf.persistentId == 0)
 	{
 		if (!PersistentStreamsAvailable())
@@ -819,45 +819,37 @@ size_t FGLRenderState::UploadPersistentStream(StreamBuffer &buf, unsigned int ta
 	glBindBuffer(target, buf.persistentId);
 	glFlushMappedBufferRange(target, (GLintptr)offset, (GLsizeiptr)bytes);
 	buf.regionPos = (buf.regionPos + bytes + 15) & ~size_t(15);
-	mStreamFrameWritten = true;
+	if (!mStreamFrameWritten)
+	{
+		mStreamFrameWritten = true;
+		mStreamRegionFrame[mStreamFrame] = screen->mVertexData->FrameSerial();
+	}
 	return offset;
 }
 
-void FGLRenderState::EndStreamFrame()
+// This frame's region of the persistent streams, last written STREAM_FRAMES frames ago: free when the GPU is done with
+// that frame. Asked once a frame, at the frame's first upload, of the frame fences the pipeline keeps
+// (FFlatVertexBuffer::FrameDone: made right after the swaps where no render pass is open, asked with no timeout and no
+// flush) - the streams have no fence of their own. A region the GPU is still on is left to it for this frame: the data
+// goes through the orphaned buffers and nothing waits. Without a pipeline every frame ends in a glFinish (desktop).
+bool FGLRenderState::StreamRegionFree()
 {
-	if (!mStreamFrameWritten) return;
-	void *&fence = mStreamFences[mStreamFrame];
-	if (fence) glDeleteSync((GLsync)fence);
-	fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-	mStreamFrameWritten = false;
+	if (!mStreamFrameAsked)
+	{
+		mStreamFrameAsked = true;
+		const int64_t frame = mStreamRegionFrame[mStreamFrame];
+		mStreamFrameUsable = frame < 0 || screen->mPipelineType == 0 || (screen->mVertexData != nullptr && screen->mVertexData->FrameDone(frame));
+	}
+	return mStreamFrameUsable && screen->mVertexData != nullptr;
 }
 
+// after the swap: the next region
 void FGLRenderState::BeginStreamFrame()
 {
 	mStreamFrame = (mStreamFrame + 1) % STREAM_FRAMES;
 	mInstanceStream.regionPos = mIndexStream.regionPos = mIndirectStream.regionPos = 0;
-	mStreamFrameUsable = true;
-	void *&fence = mStreamFences[mStreamFrame];
-	if (fence)
-	{
-		// The region was last written STREAM_FRAMES frames ago. Its fence is polled, never waited
-		// for: a region the GPU is still on is left alone this frame (the data streams through the
-		// orphaned buffers) and polled again the next time around. A wait here would only stall
-		// the CPU for a GPU that is behind anyway, the swap already paces the frames.
-		// No GL_SYNC_FLUSH_COMMANDS_BIT: the fence went to the GPU with the swap of its own frame
-		// (EndStreamFrame comes before SwapBuffers), and a flush on a tiler ends the render pass
-		// in progress - every tile stored and loaded again - for nothing.
-		const GLenum status = glClientWaitSync((GLsync)fence, 0, 0);
-		if (status == GL_ALREADY_SIGNALED || status == GL_CONDITION_SATISFIED)
-		{
-			glDeleteSync((GLsync)fence);
-			fence = nullptr;
-		}
-		else
-		{
-			mStreamFrameUsable = false;
-		}
-	}
+	mStreamFrameWritten = false;
+	mStreamFrameAsked = false;
 }
 
 size_t FGLRenderState::UploadStream(StreamBuffer &buf, unsigned int target, size_t maxCapacity, size_t regionSize, const void *data, size_t bytes, unsigned int &bufferId)
@@ -1184,13 +1176,10 @@ void FGLRenderState::ReleaseBatchResources()
 	// deleting a mapped buffer releases its mapping
 	if (mInstanceStream.persistentId) glDeleteBuffers(1, &mInstanceStream.persistentId);
 	if (mIndexStream.persistentId) glDeleteBuffers(1, &mIndexStream.persistentId);
-	for (void *&fence : mStreamFences)
-	{
-		if (fence) glDeleteSync((GLsync)fence);
-		fence = nullptr;
-	}
+	for (int64_t &frame : mStreamRegionFrame) frame = -1;
 	mStreamFrame = 0;
 	mStreamFrameWritten = false;
+	mStreamFrameAsked = false;
 	mStreamFrameUsable = true;
 	mInstanceStream = {};
 	mIndexStream = {};

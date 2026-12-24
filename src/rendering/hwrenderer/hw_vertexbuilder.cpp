@@ -15,6 +15,7 @@
 **
 */
 
+#include <cfloat>
 #include "g_levellocals.h"
 #include "hw_vertexbuilder.h"
 #include "flatvertices.h"
@@ -474,8 +475,25 @@ void CheckUpdate(FFlatVertexBuffer* fvb, sector_t* sector)
 //
 //==========================================================================
 
+// A pipeline buffer of the flat vertex data got fresh storage (the GPU still read the old one,
+// FFlatVertexBuffer::OrphanBuffer), filled from the CPU copy all the pipeline's buffers share. That copy has each plane
+// at the height the buffer updated last gave it, which is not what this slot's vboheight says: the slot's heights are
+// void, CheckPlanes writes every plane it comes to again. (A value no plane has, not a NaN: fast math compares.)
+static void InvalidatePlaneHeights(int pipelinePos)
+{
+	if (pipelinePos < 0 || pipelinePos >= HW_MAX_PIPELINE_BUFFERS) return;
+	for (auto Level : AllLevels())
+	{
+		for (auto &sec : Level->sectors)
+		{
+			sec.vboheight[pipelinePos][sector_t::floor] = sec.vboheight[pipelinePos][sector_t::ceiling] = DBL_MAX;
+		}
+	}
+}
+
 void CreateVBO(FFlatVertexBuffer* fvb, TArray<sector_t>& sectors)
 {
+	fvb->mPipelineBufferReset = InvalidatePlaneHeights;
 	fvb->vbo_shadowdata.Resize(fvb->mNumReserved);
 	CreateVertices(fvb, sectors);
 	fvb->mCurIndex = fvb->mIndex = fvb->vbo_shadowdata.Size();

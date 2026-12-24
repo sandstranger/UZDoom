@@ -140,8 +140,8 @@ void HWViewpointBuffer::Clear()
 		mPipelinePos++;
 		mPipelinePos %= mPipelineNbr;
 	}
-	// (also a slot kept: this frame writes it too)
-	HW_TakePipelineSlot(mSlotFrame[mPipelinePos]);
+	// (also a slot kept: this frame writes it too.) A slot the GPU may still read gets fresh storage, no wait
+	if (HW_TakePipelineSlot(mSlotFrame[mPipelinePos], needNewPipeline)) mBufferPipeline[mPipelinePos]->GPUOrphan(0);
 
 	mBuffer = mBufferPipeline[mPipelinePos];
 }

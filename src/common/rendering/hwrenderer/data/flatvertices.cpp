@@ -37,7 +37,7 @@
 FFlatVertexBuffer::FFlatVertexBuffer(int width, int height, int pipelineNbr):
 	mPipelineNbr(pipelineNbr)
 {
-	for (int n = 0; n < HW_MAX_PIPELINE_BUFFERS; n++) mFenceFrame[n] = -1;
+	for (int n = 0; n < HW_MAX_PIPELINE_BUFFERS; n++) mFenceFrame[n] = mBufferFrame[n] = -1;
 	vbo_shadowdata.Resize(NUM_RESERVED);
 
 	// the first quad is reserved for handling coordinates through uniforms.
@@ -114,16 +114,18 @@ FFlatVertexBuffer::FFlatVertexBuffer(int width, int height, int pipelineNbr):
 //
 //==========================================================================
 
-void HW_TakePipelineSlot(int64_t &slotFrame)
+bool HW_TakePipelineSlot(int64_t &slotFrame, bool turned)
 {
 	FFlatVertexBuffer *vertexData = screen != nullptr ? screen->mVertexData : nullptr;
 	if (vertexData == nullptr)
 	{
 		slotFrame = -1;
-		return;
+		return false;
 	}
-	if (slotFrame >= 0 && slotFrame < vertexData->FrameSerial()) vertexData->WaitForFrame(slotFrame);
-	slotFrame = vertexData->FrameSerial();
+	const int64_t frame = vertexData->FrameSerial();
+	const bool busy = slotFrame >= 0 && (slotFrame == frame ? turned : !vertexData->FrameDone(slotFrame));
+	slotFrame = frame;
+	return busy;
 }
 
 FFlatVertexBuffer::~FFlatVertexBuffer()
@@ -183,22 +185,21 @@ std::pair<FFlatVertex *, unsigned int> FFlatVertexBuffer::AllocVertices(unsigned
 
 void FFlatVertexBuffer::Copy(int start, int count)
 {
-	IVertexBuffer* old = mVertexBuffer;
-
 	// This writes into every pipeline buffer, including those of frames the GPU may still be drawing
-	// (level load, output resize), and their mappings aren't synchronized.
+	// (level load, output resize), and their mappings aren't synchronized: the desktop finishes the GPU's
+	// work first, a tile GPU is not waited for - the buffers it still reads get fresh storage
+	// (WaitForCommands there is ReleaseBusyBuffers).
 	if (mPipelineNbr > 1) screen->WaitForCommands(false);
 
 	for (int n = 0; n < mPipelineNbr; n++)
 	{
-		mVertexBuffer = mVertexBufferPipeline[n];
-		Map();
+		// the buffer itself, not Map()/Unmap(): those are the frame's writes into its own buffer
+		IVertexBuffer *buffer = mVertexBufferPipeline[n];
+		buffer->Map();
 		// [start], not [0]: OutputResized (Copy(4, 4)) wrote the uniform quad over the fullscreen
 		// quad, which left ClearScreen drawing nothing after the first resize
-		memcpy(GetBuffer(start), &vbo_shadowdata[start], count * sizeof(FFlatVertex));
-		mVertexBuffer->Upload(start * sizeof(FFlatVertex), count * sizeof(FFlatVertex));
-		Unmap();
+		memcpy((FFlatVertex*)buffer->Memory() + start, &vbo_shadowdata[start], count * sizeof(FFlatVertex));
+		buffer->Upload(start * sizeof(FFlatVertex), count * sizeof(FFlatVertex));
+		buffer->Unmap();
 	}
-
-	mVertexBuffer = old;
 }
