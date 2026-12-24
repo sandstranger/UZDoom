@@ -96,6 +96,9 @@ public:
 
 	FTexture *WipeStartScreen() override;
 	FTexture *WipeEndScreen() override;
+	bool LastFrameInWindow() override;
+	void KeepNextFrame() override;
+	void KeepAllFrames() override;
 
 	int camtexcount = 0;
 

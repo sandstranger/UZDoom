@@ -42,14 +42,19 @@
 #include "g_levellocals.h"
 #include "menustate.h"
 #include "d_event.h"
+#include "gamestate.h"
+#include "c_console.h"
+#include "doomstat.h"
+#include "d_player.h"
 #include "palutil.h"
+#include "hw_cvars.h"
 
 extern bool vid_hdr_active;
 
 CVAR(Int, gl_dither_bpc, 0, CVAR_ARCHIVE | CVAR_GLOBALCONFIG | CVAR_NOINITCALL)
 
-// A frame that needs nothing of the pipeline (no MSAA, no effect, no SSAO, no menu, no scaling, a wipe neither
-// starting nor near) draws straight into the window: no image stored and drawn into the window again
+// A frame of the level with MSAA in the window's own samples (WindowSamples) that needs nothing of the pipeline (no
+// effect, no SSAO, no menu, no scaling, no wipe) draws straight into the window: no image stored and drawn into it again
 CVAR(Bool, gl_windowframes, true, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
 
 namespace OpenGLRenderer
@@ -88,20 +93,27 @@ static bool PresentNeutral()
 		&& fabsf(clamp<float>(vid_i_whitepoint, 0.f, 5.f) - 1.f) < 1e-4f && PresentColorScale() == 0.0f;
 }
 
+// the special colormap the view about to be drawn ends with (HWDrawInfo::SetFullbrightFlags)
+static bool ViewHasColormap()
+{
+	AActor *camera = players[consoleplayer].camera;
+	player_t *player = camera != nullptr ? camera->player : nullptr;
+	player_t *view = player != nullptr && player->camera != nullptr ? player->camera->player : nullptr;
+	return view != nullptr && (view->extralight == INT_MIN || view->fixedcolormap != NOFIXEDCOLORMAP);
+}
+
 int FGLRenderer::WindowOutputWanted()
 {
-	// No frame goes to the window directly: the wipes, the screenshots and the menus read the pipeline's last image
-	// (the window frames and the window tail lost it, a wipe started from black)
-	bool window = false;
-	if (mForceFrameTarget)
-	{
-		// the frame a wipe starts in: WipeEndScreen reads the pipeline
-		mForceFrameTarget = false;
-		window = false;
-	}
-	// the menus: their blur reads the pipeline, and may write the window
-	const bool menu = menuactive != MENU_Off;
-	window = window && (!menu || gl_tilepost);
+	const bool keep = mForceFrameTarget || mKeepAllFrames;	// (a frame a wipe reads)
+	mForceFrameTarget = false;
+	// Only MSAA in the window's own samples (sdlglvideo.cpp: gl_multisample under ANGLE) sends a frame straight into the
+	// window: one render pass, resolved on the tile. Without it, or with another count chosen in the menu since the start,
+	// every frame goes through the pipeline. And only the level's own frames: what the wipes and the menus read stays
+	// there. The frame before a change of the game's state is drawn through the pipeline again (D_KeepScreenForWipe), a
+	// wipe never starts from an older image.
+	bool window = gl_windowframes && !keep && WindowSamples > 1 && gl_multisample == WindowSamples && gl.esversion > 0
+		&& mBuffers == mScreenBuffers && VRMode::GetVRMode(true)->mEyeCount == 1 && !vid_hdr_active
+		&& gamestate == GS_LEVEL && gameaction == ga_nothing && !demoplayback && menuactive == MENU_Off && ConsoleState == c_up;
 	if (window)
 	{
 		// the image is the window's, pixel for pixel: no scaling, no letterbox
@@ -116,21 +128,14 @@ int FGLRenderer::WindowOutputWanted()
 	// the present's colour mapping, after the 2D: nothing to do at the defaults or with the hardware's gamma ramp,
 	// else a draw reading each pixel in place
 	window = window && (PresentNeutral() || framebuffer->IsHWGammaActive() || (gl.framebufferFetch != 0 && !mFetchFailed));
-	// The wipe's start screen is the pipeline's last image: a frame through it every half second at 60 fps, and when
-	// the game is about to change its state (a wipe follows that)
-	if (window && (gameaction != ga_nothing || ++mFramesSinceTarget >= 30))
-		window = false;
 	if (!window)
-	{
-		mFramesSinceTarget = 0;
 		return 0;
-	}
-	if (menu)
-		return 3;
-	// the whole frame: no MSAA, no effect but color maps drawn in place, no SSAO
-	if (GLPPRenderState::MapsAvailable() && mScreenBuffers->GetSceneSamples() <= 1 && !hw_postprocess.NeedsSceneTexture(gl_tilepost, true))
-		return 2;
-	return 1;
+	// the whole frame: no effect but color maps drawn in place, no SSAO. Where the driver has no framebuffer fetch for
+	// those (ANGLE on some drivers), no frame that needs one either: the tonemap, a special colormap (invulnerability)
+	const bool maps = GLPPRenderState::MapsAvailable();
+	if (hw_postprocess.NeedsSceneTexture(gl_tilepost && maps, true) || (!maps && ViewHasColormap()))
+		return 0;
+	return 2;
 }
 
 // the window frames' program: the present's colour mapping (shaders/pp/present.fp), reading the pixel where it draws it

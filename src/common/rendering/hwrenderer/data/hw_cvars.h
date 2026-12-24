@@ -65,6 +65,7 @@ EXTERN_CVAR(Float, gl_mask_threshold)
 EXTERN_CVAR(Float, gl_mask_sprite_threshold)
 
 EXTERN_CVAR(Int, gl_multisample)
+extern int WindowSamples;	// the MSAA samples the window was made for, 0 none (sdlglvideo.cpp)
 
 EXTERN_CVAR(Bool, gl_bloom)
 EXTERN_CVAR(Float, gl_bloom_amount)

@@ -117,8 +117,9 @@ public:
 	bool mWindowTailWanted = false;	// this frame's post process may end in the window (PPRenderState::FinalOutputToWindow)
 	bool mWindowBlurWanted = false;	// the menu's blur may
 	bool ColorMapWindowInPlace();
-	bool mForceFrameTarget = false;	// the frame a wipe starts in: its end screen is read from the pipeline
-	int mFramesSinceTarget = 0;
+	bool mForceFrameTarget = false;	// KeepNextFrame: a frame a wipe reads goes through the pipeline
+	bool mKeepAllFrames = false;	// KeepAllFrames
+	bool mLastFrameInWindow = false;	// the frame begun last went straight into the window: the pipeline holds an older one
 	unsigned int mFetchProgram = 0;	// the colour mapping
 	int mFetchUniforms[8] = {};
 	bool mFetchFailed = false;

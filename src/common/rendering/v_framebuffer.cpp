@@ -65,6 +65,9 @@ void setTargetFPS (const int targetFPS){
 CVAR(Bool, gl_scale_viewport, true, CVAR_ARCHIVE);
 EXTERN_CVAR(Int, gl_multisample)
 
+// The MSAA samples the window itself was made for, 0 none; the driver may have rounded them up (sdlglvideo.cpp, Android)
+int WindowSamples = 0;
+
 bool DFrameBuffer::SceneDataMultisampled()
 {
 	return gl_multisample > 1;

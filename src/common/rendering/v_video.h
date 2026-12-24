@@ -318,6 +318,12 @@ public:
 	// Screen wiping
 	virtual FTexture *WipeStartScreen();
 	virtual FTexture *WipeEndScreen();
+	// A frame drawn straight into the window (its MSAA is the window's: one render pass) is gone with its swap, and the
+	// wipes read the last frame. LastFrameInWindow: it was such a frame. KeepNextFrame: the next one is not (one whose
+	// image a wipe reads). KeepAllFrames: none from now on.
+	virtual bool LastFrameInWindow() { return false; }
+	virtual void KeepNextFrame() {}
+	virtual void KeepAllFrames() {}
 
 	virtual void PostProcessScene(bool swscene, int fixedcm, float flash, const std::function<void()> &afterBloomDrawEndScene2D) { if (afterBloomDrawEndScene2D) afterBloomDrawEndScene2D(); }
 

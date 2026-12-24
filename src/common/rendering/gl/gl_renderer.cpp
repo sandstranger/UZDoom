@@ -45,6 +45,9 @@
 #include "gl_postprocessstate.h"
 #include "gl_buffers.h"
 #include "texturemanager.h"
+#ifdef ANDROID
+#include "SwappyController.h"
+#endif
 
 EXTERN_CVAR(Int, screenblocks)
 
@@ -132,6 +135,9 @@ FGLRenderer::~FGLRenderer()
 
 bool FGLRenderer::StartOffscreen()
 {
+#ifdef ANDROID
+	if (mBuffers->WindowPassStarted()) SwappyWindowPassBroken();
+#endif
 	bool firstBind = (mFBID == 0);
 	if (mFBID == 0)
 		glGenFramebuffers(1, &mFBID);
@@ -224,6 +230,7 @@ void FGLRenderer::BeginFrame()
 	// on (gl_postprocess.cpp)
 	const int windowOutput = WindowOutputWanted();
 	mScreenBuffers->SetWindowFrame(windowOutput == 2);
+	mLastFrameInWindow = windowOutput == 2;
 	mWindowTailWanted = windowOutput == 1;
 	mWindowBlurWanted = windowOutput == 3;
 }

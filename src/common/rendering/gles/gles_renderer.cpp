@@ -45,6 +45,9 @@
 #include "gles_postprocessstate.h"
 #include "gles_buffers.h"
 #include "texturemanager.h"
+#ifdef ANDROID
+#include "SwappyController.h"
+#endif
 
 EXTERN_CVAR(Int, screenblocks)
 
@@ -208,6 +211,9 @@ void FGLRenderer::BindLightmaps()
 
 bool FGLRenderer::StartOffscreen()
 {
+#ifdef ANDROID
+	if (mBuffers->WindowPassStarted()) SwappyWindowPassBroken();
+#endif
 	if (mFBID == 0)
 		glGenFramebuffers(1, &mFBID);
 	glGetIntegerv(GL_FRAMEBUFFER_BINDING, &mOldFBID);
@@ -298,6 +304,7 @@ void FGLRenderer::BeginFrame()
 	// process on (gles_postprocess.cpp)
 	const int windowOutput = WindowOutputWanted();
 	mScreenBuffers->SetWindowFrame(windowOutput == 2);
+	mLastFrameInWindow = windowOutput == 2;
 	mWindowTailWanted = windowOutput == 1;
 	mWindowBlurWanted = windowOutput == 3;
 }

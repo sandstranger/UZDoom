@@ -61,6 +61,9 @@
 #include "bctranscode.h"
 #include "hw_batching.h"
 #include "hw_passtrace.h"
+#ifdef ANDROID
+#include "WindowRead.h"
+#endif
 #include "gl_shader.h"
 #include "hw_shadowmap_texpath.h"
 #include "hwrenderer/postprocessing/hw_postprocess_cvars.h"
@@ -1210,7 +1213,9 @@ void OpenGLFrameBuffer::CopyScreenToBuffer(int width, int height, uint8_t* scr)
 #endif	
 #ifdef ANDROID
 	uint8_t* tmp = (uint8_t *)M_Malloc(width * height * 4);
+	const bool windowRead = AndroidWindowReadBegin(0, 0, width, height);	// (a multisampled window: its samples resolved)
 	glReadPixels(0, 0, width, height, GL_RGBA,GL_UNSIGNED_BYTE, tmp);
+	if (windowRead) AndroidWindowReadEnd();
 	gles_convertRGB( tmp, scr, width, height);
 	M_Free(tmp);
 #else
@@ -2036,7 +2041,13 @@ TArray<uint8_t> OpenGLFrameBuffer::GetScreenshotBuffer(int &pitch, ESSType &colo
 	TArray<uint8_t> pixels;
 	pixels.Resize(viewport.width * viewport.height * bpp);
 	glPixelStorei(GL_PACK_ALIGNMENT, 1);
+#ifdef ANDROID
+	const bool windowRead = AndroidWindowReadBegin(viewport.left, viewport.top, viewport.width, viewport.height);
+#endif
 	glReadPixels(viewport.left, viewport.top, viewport.width, viewport.height, bpp == 4 ? GL_RGBA : GL_RGB, GL_UNSIGNED_BYTE, &pixels[0]);
+#ifdef ANDROID
+	if (windowRead) AndroidWindowReadEnd();
+#endif
 	glPixelStorei(GL_PACK_ALIGNMENT, 4);
 
 	// Copy to screenshot buffer:
@@ -2102,6 +2113,21 @@ bool OpenGLFrameBuffer::CompileNextShader()
 int OpenGLFrameBuffer::GetShaderCount()
 {
 	return GLRenderer && GLRenderer->mShaderManager ? GLRenderer->mShaderManager->StartupProgramCount() : 0;
+}
+
+bool OpenGLFrameBuffer::LastFrameInWindow()
+{
+	return GLRenderer != nullptr && GLRenderer->mLastFrameInWindow;
+}
+
+void OpenGLFrameBuffer::KeepNextFrame()
+{
+	if (GLRenderer != nullptr) GLRenderer->mForceFrameTarget = true;
+}
+
+void OpenGLFrameBuffer::KeepAllFrames()
+{
+	if (GLRenderer != nullptr) GLRenderer->mKeepAllFrames = true;
 }
 
 //==========================================================================

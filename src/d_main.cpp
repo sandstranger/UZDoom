@@ -1407,10 +1407,19 @@ void D_Display ()
 	// No wipes when in a stereo3D VR mode
 	else if (gamestate != wipegamestate && gamestate != GS_FULLCONSOLE && gamestate != GS_TITLELEVEL)
 	{
-		if (vr_mode == 0 || vid_rendermode != 4)
+		if (screen->LastFrameInWindow())
+		{
+			// The last frame went straight into the window and nothing said that a wipe was near (a script asked for it
+			// in the middle of a tic, System.SetTransition; every change of the game's state keeps its frame:
+			// D_KeepScreenForWipe). No image to start from: this one is a cut, the frames are kept from now on.
+			screen->KeepAllFrames();
+		}
+		else if (vr_mode == 0 || vid_rendermode != 4)
 		{
 			// save the current screen if about to wipe
 			wipestart = screen->WipeStartScreen();
+			// and this frame is what it wipes to
+			screen->KeepNextFrame();
 
 			switch (wipegamestate)
 			{
@@ -1628,6 +1637,30 @@ void D_Display ()
 	}
 	cycles.Unclock();
 	FrameCycles = cycles;
+}
+
+//==========================================================================
+//
+// D_KeepScreenForWipe
+//
+// The game's state is about to change, and the wipe that follows starts from the last frame. One that went straight into
+// the window (MSAA in the window, one render pass) cannot be read back: the same state is drawn once more, through the
+// renderer's pipeline, before the change. The wipe then starts as it does without such frames.
+//
+//==========================================================================
+
+void D_KeepScreenForWipe ()
+{
+	// (NoWipe and CanWipe are asked when the wipe is about to start: they may have changed by then)
+	if (screen == nullptr || !screen->LastFrameInWindow() || netgame)
+		return;
+
+	// (at the end of the last tic, not a part of the way into it again)
+	const bool noInterpolate = r_NoInterpolate;
+	r_NoInterpolate = true;
+	screen->KeepNextFrame();
+	D_Display();
+	r_NoInterpolate = noInterpolate;
 }
 
 //==========================================================================

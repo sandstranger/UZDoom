@@ -279,6 +279,8 @@ public:
 	// where it was (the wipe's start screen reads it: BindImageFB).
 	void SetWindowFrame(bool on) { mWindowFrame = on; mWindowClearPending = on; }
 	bool WindowFrame() const { return mWindowFrame; }
+	// ... and something of it is in the window already: another target drawn now breaks the window's pass
+	bool WindowPassStarted() const { return mWindowFrame && !mWindowClearPending; }
 	// the frame buffer of the current pipeline image, whatever the frame draws into
 	void BindImageFB();
 

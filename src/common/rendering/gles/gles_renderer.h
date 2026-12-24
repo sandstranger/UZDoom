@@ -105,8 +105,9 @@ public:
 	int WindowOutputWanted();
 	bool mWindowTailWanted = false;	// this frame's post process may end in the window (PPRenderState::FinalOutputToWindow)
 	bool mWindowBlurWanted = false;	// the menu's blur may
-	bool mForceFrameTarget = false;	// the frame a wipe starts in: its end screen is read from the scene texture
-	int mFramesSinceTarget = 0;
+	bool mForceFrameTarget = false;	// KeepNextFrame: a frame a wipe reads goes through the scene texture
+	bool mKeepAllFrames = false;	// KeepAllFrames
+	bool mLastFrameInWindow = false;	// the frame begun last went straight into the window: the scene texture holds an older one
 	unsigned int mFetchPresentProgram = 0;	// ColorMapWindowInPlace's
 	int mFetchPresentUniforms[5] = {};
 	bool mFetchPresentFailed = false;

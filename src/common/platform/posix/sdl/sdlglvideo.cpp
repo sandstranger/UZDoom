@@ -85,6 +85,13 @@ EXTERN_CVAR (Bool, cl_capfps)
 EXTERN_CVAR(Bool, vk_debug)
 EXTERN_FARG(glversion);
 EXTERN_CVAR(Int, gl_max_transfer_threads)
+EXTERN_CVAR(Int, gl_multisample)
+EXTERN_CVAR(Float, vid_gamma)
+EXTERN_CVAR(Float, vid_contrast)
+EXTERN_CVAR(Float, vid_saturation)
+EXTERN_CVAR(Float, vid_i_blackpoint)
+EXTERN_CVAR(Float, vid_i_whitepoint)
+extern int WindowSamples;	// v_framebuffer.cpp
 
 // PUBLIC DATA DEFINITIONS -------------------------------------------------
 
@@ -629,16 +636,46 @@ SystemGLFrameBuffer::SystemGLFrameBuffer(void *hMonitor, bool fullscreen)
 		}
 	}
 
+	WindowSamples = 0;
+#ifdef ANDROID
+	/*
+	 * gl_multisample in the window surface itself under ANGLE: its samples live in tile memory and the frame's pass
+	 * resolves them as each tile is written out, so a frame drawn straight into the window (FGLRenderer::
+	 * WindowOutputWanted) keeps its MSAA in one render pass, no scene buffer resolved and drawn into the window. That pass
+	 * has to be open at the swap: Swappy's EGL fence, which ended it before, is made after the swap for such a window (the
+	 * app's SwappyController.cpp). The frames through the pipeline (effects, menus, wipes) use the scene's own samples as
+	 * before, so do all frames after another count is chosen in the menu (the window keeps the samples it was made with
+	 * until the next start). Up to 4: more costs tile memory on most GPUs. Not where ANGLE leaves the framebuffer fetch
+	 * unused and the present's colour mapping needs it: every frame goes through the pipeline then. A window or a context
+	 * that cannot be made with samples: the same version again without them.
+	 */
+	int windowSamples = (angle_enabled() && gl_multisample > 1 && gl_multisample <= 4) ? (int)gl_multisample : 0;
+	if (windowSamples > 0 && angle_framebuffer_fetch_permanent() && (fabsf(vid_gamma - 2.2f) > 1e-4f || fabsf(vid_contrast - 1.f) > 1e-4f
+		|| fabsf(vid_saturation - 1.f) > 1e-4f || vid_i_blackpoint > 1e-4f || fabsf(vid_i_whitepoint - 1.f) > 1e-4f))
+	{
+		windowSamples = 0;
+	}
+#endif
 	for ( ; glvers[glveridx][0] > 0; ++glveridx)
 	{
-		Priv::SetupPixelFormat(0, glvers[glveridx]);
 #ifdef ANDROID
+		Priv::SetupPixelFormat(windowSamples, glvers[glveridx]);
+		SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, windowSamples > 0 ? 1 : 0);	// (SetupPixelFormat sets them only for samples)
+		SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, windowSamples);
 		Priv::CreateWindow(SDL_WINDOW_OPENGL | SDL_WINDOW_FULLSCREEN_DESKTOP );
 #else
+		Priv::SetupPixelFormat(0, glvers[glveridx]);
 		Priv::CreateWindow(SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN | (fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0));
 #endif
 		if (Priv::window == nullptr)
 		{
+#ifdef ANDROID
+			if (windowSamples > 0)
+			{
+				windowSamples = 0;	// this version again, without samples
+				--glveridx;
+			}
+#endif
 			continue;
 		}
 
@@ -676,6 +713,13 @@ SystemGLFrameBuffer::SystemGLFrameBuffer(void *hMonitor, bool fullscreen)
 		if (GLContext == nullptr)
 		{
 			Priv::DestroyWindow();
+#ifdef ANDROID
+			if (windowSamples > 0)
+			{
+				windowSamples = 0;	// this version again, without samples
+				--glveridx;
+			}
+#endif
 		}
 		else
 		{
@@ -683,6 +727,12 @@ SystemGLFrameBuffer::SystemGLFrameBuffer(void *hMonitor, bool fullscreen)
 #ifdef ANDROID
 			SDL_GL_MakeCurrent(Priv::window, GLContext);
 			angle_blobcache_install("uzdoom_dev");
+			if (windowSamples > 0)
+			{
+				int made = 0;
+				if (SDL_GL_GetAttribute(SDL_GL_MULTISAMPLESAMPLES, &made) == 0 && made > 1) WindowSamples = windowSamples;
+				Printf("MSAA: %d samples in the window (%d asked)\n", made, windowSamples);
+			}
 #endif
 			break;
 		}

@@ -222,6 +222,8 @@ public:
 	// the last image drawn into it (the wipe's start screen reads it).
 	void SetWindowFrame(bool on) { mWindowFrame = on; mWindowClearPending = on; }
 	bool WindowFrame() const { return mWindowFrame; }
+	// ... and something of it is in the window already: another target drawn now breaks the window's pass
+	bool WindowPassStarted() const { return mWindowFrame && !mWindowClearPending; }
 	int GetSceneSamples() const { return mSceneSamples; }
 	// The render pass of the current image goes on (no other frame buffer was bound since it was drawn): a map drawn
 	// in place over it continues that pass (GLPPRenderState::MapInPlace). After the exposure's passes or a copy it

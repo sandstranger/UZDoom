@@ -39,6 +39,10 @@
 #include "gles_renderstate.h"
 #include "menustate.h"
 #include "d_event.h"
+#include "gamestate.h"
+#include "c_console.h"
+#include "doomstat.h"
+#include "hw_cvars.h"
 
 #include "i_time.h"
 #include "g_levellocals.h"
@@ -50,8 +54,9 @@ extern bool vid_hdr_active;
 // HardwareShader PostProcess). Off: the scene goes to the screen as it is.
 CVAR(Bool, gles_postprocess, true, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
 
-// A frame that needs nothing of the scene texture (no MSAA, no effect, no menu, no scaling, a wipe neither starting
-// nor near) draws straight into the window: no image stored and drawn into the window again (FGLRenderer::BeginFrame)
+// A frame of the level with MSAA in the window's own samples (WindowSamples) that needs nothing of the scene texture (no
+// effect, no menu, no scaling, no wipe) draws straight into the window: no image stored and drawn into it again
+// (FGLRenderer::BeginFrame)
 CVAR(Bool, gles_windowframes, true, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
 
 namespace OpenGLESRenderer
@@ -97,18 +102,16 @@ static bool FetchColorMapAvailable()
 
 int FGLRenderer::WindowOutputWanted()
 {
-	// No frame goes to the window directly: the wipes, the screenshots and the menus read the pipeline's last image
-	// (the window frames and the window tail lost it, a wipe started from black)
-	bool window = false;
-	if (mForceFrameTarget)
-	{
-		// the frame a wipe starts in: WipeEndScreen reads the scene texture
-		mForceFrameTarget = false;
-		window = false;
-	}
-	// the menus: their blur reads the scene texture, and may write the window
-	const bool menu = menuactive != MENU_Off;
-	window = window && (!menu || (UsePostProcess() && gl_tilepost));
+	const bool keep = mForceFrameTarget || mKeepAllFrames;	// (a frame a wipe reads)
+	mForceFrameTarget = false;
+	// Only MSAA in the window's own samples (sdlglvideo.cpp: gl_multisample under ANGLE) sends a frame straight into the
+	// window: one render pass, resolved on the tile. Without it, or with another count chosen in the menu since the start,
+	// every frame goes through the scene texture. And only the level's own frames: what the wipes and the menus read stays
+	// there. The frame before a change of the game's state is drawn through the scene texture again (D_KeepScreenForWipe), a
+	// wipe never starts from an older image.
+	bool window = gles_windowframes && !keep && WindowSamples > 1 && gl_multisample == WindowSamples
+		&& mBuffers == mScreenBuffers
+		&& gamestate == GS_LEVEL && gameaction == ga_nothing && !demoplayback && menuactive == MENU_Off && ConsoleState == c_up;
 	if (window)
 	{
 		// the image is the window's, pixel for pixel: no scaling, no letterbox
@@ -123,21 +126,10 @@ int FGLRenderer::WindowOutputWanted()
 	// the present's colour mapping, after the 2D: nothing to do at the defaults or with the hardware's gamma ramp,
 	// else a draw reading each pixel in place
 	window = window && (PresentNeutral() || framebuffer->IsHWGammaActive() || (FetchColorMapAvailable() && !mFetchPresentFailed));
-	// The wipe's start screen is the scene texture's last image: a frame through it every half second at 60 fps, and
-	// when the game is about to change its state (a wipe follows that)
-	if (window && (gameaction != ga_nothing || ++mFramesSinceTarget >= 30))
-		window = false;
 	if (!window)
-	{
-		mFramesSinceTarget = 0;
 		return 0;
-	}
-	if (menu)
-		return 3;
-	// the whole frame: no MSAA and no effect but a tonemap drawn in place (this renderer has no SSAO)
-	if (mScreenBuffers->GetSceneSamples() <= 1 && !(UsePostProcess() && hw_postprocess.NeedsSceneTexture(gl_tilepost && GLPPRenderState::MapsAvailable(), false)))
-		return 2;
-	return 1;
+	// the whole frame: no effect but a tonemap drawn in place (this renderer has no SSAO)
+	return UsePostProcess() && hw_postprocess.NeedsSceneTexture(gl_tilepost && GLPPRenderState::MapsAvailable(), false) ? 0 : 2;
 }
 
 bool FGLRenderer::ColorMapWindowInPlace()

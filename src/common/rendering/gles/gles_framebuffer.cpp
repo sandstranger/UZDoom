@@ -50,6 +50,9 @@
 #include "hw_cvars.h"
 #include "hw_batching.h"
 #include "hw_passtrace.h"
+#ifdef ANDROID
+#include "WindowRead.h"
+#endif
 
 void *gl_GetESProcAddress(const char *name);	// gl_interface.cpp
 #include "hw_programcache.h"
@@ -213,7 +216,9 @@ void OpenGLFrameBuffer::CopyScreenToBuffer(int width, int height, uint8_t* scr)
 #endif	
 #ifdef ANDROID //karin: glReadPixels using GL_RGBA
 	uint8_t* scr4 = (uint8_t *)calloc(width * height * 4, 1);
+	const bool windowRead = AndroidWindowReadBegin(0, 0, width, height);	// (a multisampled window: its samples resolved)
 	glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, scr4);
+	if (windowRead) AndroidWindowReadEnd();
 	for(int y = 0; y < height; y++)
 	{
 		for(int x = 0; x < width; x++)
@@ -676,7 +681,9 @@ TArray<uint8_t> OpenGLFrameBuffer::GetScreenshotBuffer(int &pitch, ESSType &colo
 #endif
 	glPixelStorei(GL_PACK_ALIGNMENT, 1);
 #ifdef ANDROID //karin: glReadPixels using GL_RGBA
+	const bool windowRead = AndroidWindowReadBegin(viewport.left, viewport.top, viewport.width, viewport.height);
 	glReadPixels(viewport.left, viewport.top, viewport.width, viewport.height, GL_RGBA, GL_UNSIGNED_BYTE, &pixels[0]);
+	if (windowRead) AndroidWindowReadEnd();
 #else
 	glReadPixels(viewport.left, viewport.top, viewport.width, viewport.height, GL_RGB, GL_UNSIGNED_BYTE, &pixels[0]);
 #endif
@@ -752,6 +759,21 @@ void OpenGLFrameBuffer::UpdatePalette()
 {
 	if (GLRenderer != nullptr)
 		GLRenderer->ClearTonemapPalette();
+}
+
+bool OpenGLFrameBuffer::LastFrameInWindow()
+{
+	return GLRenderer != nullptr && GLRenderer->mLastFrameInWindow;
+}
+
+void OpenGLFrameBuffer::KeepNextFrame()
+{
+	if (GLRenderer != nullptr) GLRenderer->mForceFrameTarget = true;
+}
+
+void OpenGLFrameBuffer::KeepAllFrames()
+{
+	if (GLRenderer != nullptr) GLRenderer->mKeepAllFrames = true;
 }
 
 //==========================================================================

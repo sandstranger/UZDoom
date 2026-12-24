@@ -1232,6 +1232,30 @@ static void D_CheckCutsceneAdvance()
 		Net_AdvanceCutscene();
 }
 
+// This tic changes the game's state (a new level, a loaded game, an intermission, a restart after death): a wipe follows
+static bool G_StateChangeAhead()
+{
+	switch (gameaction)
+	{
+	case ga_nothing:
+	case ga_savegame:
+	case ga_quicksave:
+	case ga_autosave:
+	case ga_screenshot:
+	case ga_togglemap:
+	case ga_resumeconversation:
+		break;
+	default:
+		return true;
+	}
+	for (unsigned int i = 0; i < MAXPLAYERS; ++i)
+	{
+		if (playeringame[i] && (players[i].playerstate == PST_GONE || players[i].playerstate == PST_REBORN || players[i].playerstate == PST_ENTER))
+			return true;
+	}
+	return false;
+}
+
 //
 // G_Ticker
 // Make ticcmd_ts for the players.
@@ -1246,6 +1270,10 @@ void G_Ticker ()
 	if (screen->BackgroundCachePaused()) {
 		screen->ResumeBackgroundCache();
 	}
+
+	// the frame the wipe starts from, while the old state is still there
+	if (G_StateChangeAhead())
+		D_KeepScreenForWipe();
 
 	// do player reborns if needed
 	// TODO: These should really be moved to queues.

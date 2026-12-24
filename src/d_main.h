@@ -67,6 +67,7 @@ struct CRestartException
 
 
 void D_Display ();
+void D_KeepScreenForWipe ();
 
 
 //
