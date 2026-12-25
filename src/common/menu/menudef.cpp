@@ -40,6 +40,7 @@
 #include <zmusic.h>
 #include "texturemanager.h"
 #include "printf.h"
+#include "selaco.h"
 #include "i_interface.h"
 
 
@@ -1689,6 +1690,16 @@ void M_ParseMenuDefs()
 		}
 		if (Args->CheckParm(FArg_nocustommenu)) break;
 	}
+
+	// Selaco has a mouse menu of its own, the engine's aim assist goes there too
+	if (g_SelacoMode && MenuDescriptors.CheckKey("MouseOptionsSelaco") != nullptr)
+	{
+		FScanner sc;
+		sc.OpenString("MENUDEF", "MouseOptionsSelaco AFTER invertmouse { Option \"$MOUSEMNU_AIMASSIST\", cl_aimassist, AimAssist }");
+		sc.SetCMode(true);
+		ParseAddOptionMenu(sc);
+	}
+
 	DefaultListMenuClass = DefaultListMenuSettings->mClass;
 	DefaultListMenuSettings = nullptr;
 	DefaultOptionMenuClass = DefaultOptionMenuSettings->mClass;

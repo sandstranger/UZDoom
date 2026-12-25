@@ -66,10 +66,12 @@
 #include "p_conversation.h"
 #include "p_effect.h"
 #include "p_local.h"
+#include "p_maputl.h"
 #include "p_saveg.h"
 #include "p_setup.h"
 #include "p_spec.h"
 #include "p_tick.h"
+#include "p_trace.h"
 #include "r_sky.h"
 #include "r_utility.h"
 #include "s_music.h"
@@ -141,6 +143,7 @@ extern uint8_t *streamPos;
 EXTERN_CVAR (Float, con_midtime);
 EXTERN_CVAR (Int, net_disablepause);
 EXTERN_CVAR (Bool, net_limitsaves);
+EXTERN_CVAR (Bool, cl_capfps);
 
 EXTERN_CVAR (Int, turnspeedwalkfast);
 EXTERN_CVAR (Int, turnspeedsprintfast);
@@ -990,6 +993,160 @@ void G_AddViewAngle (int yaw, bool mouse)
 	if (yaw != 0)
 	{
 		LocalKeyboardTurner = !mouse;
+	}
+}
+
+//==========================================================================
+//
+// G_AimAssist
+//
+// Turns the view gently towards the enemy near the crosshair, whatever the
+// player aims with. This is the target adhesion of DOOM 3 BFG Edition's
+// idAimAssist with its numbers: one step 60 times a second, at most so many
+// degrees, and at most a quarter of that. The reach is BFG's by the height of
+// the eyes (68 there). Low is BFG's own strength, the others turn faster and
+// reach wider.
+//
+// It runs once a frame like the mouse, so the turn is as smooth as the frame
+// rate and goes into the tic command: demos and net games stay in step. It
+// must not use the play simulation's random numbers.
+//
+//==========================================================================
+
+CUSTOM_CVARD (Int, cl_aimassist, 0, CVAR_GLOBALCONFIG|CVAR_ARCHIVE, "turns the view towards the enemy near the crosshair: 0 off, 1 low, 2 medium, 3 high")
+{
+	if (self < 0) self = 0;
+	else if (self > 3) self = 3;
+}
+
+// Every hostile monster, whether it has noticed the player or not. The friendly
+// and the peaceful are none.
+static bool G_IsAimEnemy (AActor *self, AActor *other)
+{
+	if (other->player != nullptr || other->health <= 0 || !(other->flags & MF_SHOOTABLE)
+		|| (other->flags & (MF_CORPSE | MF_ICECORPSE)) || (other->flags5 & MF5_NOINTERACTION)
+		|| (other->flags6 & MF6_KILLED) || (other->renderflags & RF_INVISIBLE) || self->IsFriend(other))
+	{
+		return false;
+	}
+
+	// Strife's townspeople, the prisoner, the Oracle, the rat, the rebels (two maps take their friendly flag away)
+	// and Macil, who leads them until he turns on the player as Macil2
+	static const FName peaceful[] = { "Peasant", "Beggar", "KneelingGuy", "Oracle", "RatBuddy", "Rebel", "Macil1" };
+	static const FName Macil2("Macil2"), BossBrain("BossBrain");
+	static const FName SelacoEnemy("SelacoEnemy"), DropPod("DropPod"), ArmoredCar("INVADER_APC"), EmptyCar("INVADER_APC_NOTURRET");
+
+	if (other->flags3 & MF3_ISMONSTER)
+	{
+		for (const FName &name : peaceful)
+		{
+			if (other->IsKindOf(name)) return other->IsKindOf(Macil2) && other->target == self;
+		}
+		return true;
+	}
+
+	// enemies without the monster flag: the Icon of Sin, Selaco's turrets, mechs (a drop pod only carries them) and armored cars
+	return other->IsKindOf(BossBrain) || (g_SelacoMode && ((other->IsKindOf(SelacoEnemy) && !other->IsKindOf(DropPod))
+		|| (other->IsKindOf(ArmoredCar) && !other->IsKindOf(EmptyCar))));
+}
+
+void G_AimAssist ()
+{
+	static const struct
+	{
+		double step;	// degrees
+		double radius;	// how far from the line of sight a target may be, in heights of the eyes
+	}
+	strengths[] = { { 0, 0 }, { 0.6, 96. / 68 }, { 1.5, 128. / 68 }, { 3.0, 160. / 68 } };
+	static const double bodyparts[] = { 0.6, 0.9 };	// the chest, the head when that is behind something
+	const double maxshare = 0.25;
+	const double maxdist = 2048;
+
+	static double lasttime;
+	const double now = I_msTimeF();
+	const double steps = clamp((now - lasttime) * (60. / 1000), 0., 2.);
+	lasttime = now;
+
+	if (cl_aimassist == 0 || gamestate != GS_LEVEL || gameaction != ga_nothing || demoplayback || paused
+		|| menuactive != MENU_Off || ConsoleState != c_up || (automapactive && !viewactive))
+	{
+		return;
+	}
+
+	player_t *player = &players[consoleplayer];
+	AActor *mo = player->mo;
+	if (mo == nullptr || player->playerstate != PST_LIVE || mo->health <= 0 || player->camera != mo
+		|| (player->cheats & CF_CHASECAM) || P_IsPlayerTotallyFrozen(player))
+	{
+		return;
+	}
+
+	const auto &strength = strengths[cl_aimassist];
+	const double radius = strength.radius * player->DefaultViewHeight();
+	const bool freepitch = (freelook || buttonMap.ButtonDown(Button_Mlook)) && primaryLevel->IsFreelookAllowed();
+	const double ticfrac = cl_capfps || r_NoInterpolate ? 1. : I_GetTimeFrac();
+	const DVector3 eye = mo->InterpolatedPosition(ticfrac) + DVector3(0, 0, player->viewheight - mo->Floorclip);
+	const DAngle yaw = mo->Angles.Yaw + DAngle::fromBam(LocalViewAngle);
+	const DAngle pitch = freepitch ? clamp<DAngle>((mo->Angles.Pitch - DAngle::fromBam(LocalViewPitch)).Normalized180(), player->MinPitch, player->MaxPitch) : nullAngle;
+	const DVector3 forward(yaw.Cos() * pitch.Cos(), yaw.Sin() * pitch.Cos(), -pitch.Sin());
+	const DVector2 middle = eye.XY() + yaw.ToVector(maxdist / 2);
+
+	double bestscore = -1, bestshare = 0;
+	DAngle bestyaw = nullAngle, bestpitch = nullAngle;
+
+	FPortalGroupArray grouplist(FPortalGroupArray::PGA_Full3d);
+	FMultiBlockThingsIterator it(grouplist, mo->Level, middle.X, middle.Y, mo->Z(), mo->Height, maxdist / 2 + radius, false, mo->Sector);
+	FMultiBlockThingsIterator::CheckResult check;
+
+	while (it.Next(&check))
+	{
+		AActor *other = check.thing;
+		// (as seen from the player's side of a portal)
+		const DVector3 feet = other->InterpolatedPosition(ticfrac) + other->PosRelative(mo) - other->Pos();
+
+		for (double part : bodyparts)
+		{
+			const DVector3 to = feet + DVector3(0, 0, other->Height * part) - eye;
+			const double flat = to.XY().Length();
+			const DVector3 aim(to.XY(), freepitch ? to.Z : 0.);	// without freelook the height is up to the game's own autoaim
+			const double distance = aim.Length();
+			if (flat < 1 || distance > maxdist) continue;
+
+			const double along = (aim | forward) / distance;
+			if (along <= 0) continue;
+
+			const double share = 1 - distance * sqrt(max(0., 1 - along * along)) / radius;
+			if (share <= 0) continue;
+
+			// mostly how directly the player looks at it, and a bit how near it is
+			const double score = along * 0.8 + (1 - distance / maxdist) * 0.2;
+			if (score <= bestscore) continue;
+			if (!G_IsAimEnemy(mo, other)) break;
+
+			FTraceResults trace;
+			const double tracedist = to.Length();
+			if (Trace(eye, mo->Level->PointInSector(eye), to / tracedist, tracedist, ActorFlags(), ML_BLOCKEVERYTHING | ML_BLOCKHITSCAN, mo, trace)
+				&& trace.HitType != TRACE_HitNone)
+			{
+				continue;
+			}
+
+			bestscore = score;
+			bestshare = min(share, maxshare);
+			bestyaw = deltaangle(yaw, aim.Angle());
+			bestpitch = deltaangle(pitch, -DAngle::fromRad(g_atan2(aim.Z, flat)));
+			break;
+		}
+	}
+
+	if (bestshare <= 0) return;
+
+	const auto turn = [&](DAngle by) { return int(clamp(by.Degrees(), -strength.step, strength.step) * bestshare * steps * (4294967296. / 360)); };
+
+	LocalViewAngle += turn(bestyaw);
+	if (freepitch)
+	{
+		LocalViewPitch = int(clamp<int64_t>(int64_t(LocalViewPitch) - turn(bestpitch), -0x78000000, 0x78000000));
 	}
 }
 

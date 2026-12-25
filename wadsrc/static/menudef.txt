@@ -781,6 +781,14 @@ OptionString "Cursors"
 	"-", "$OPTSTR_SYSTEMCURSOR"
 }
 
+OptionValue "AimAssist"
+{
+	0, "$OPTVAL_OFF"
+	1, "$OPTVAL_AIMASSIST_LOW"
+	2, "$OPTVAL_AIMASSIST_MEDIUM"
+	3, "$OPTVAL_AIMASSIST_HIGH"
+}
+
 OptionMenu "MouseOptions" protected
 {
 	Title "$MOUSEMNU_TITLE"
@@ -802,6 +810,7 @@ OptionMenu "MouseOptions" protected
 	Slider "$MOUSEMNU_FORWBACKSPEED",	"m_forward", 0, 2.5, 0.1
 	Slider "$MOUSEMNU_STRAFESPEED",		"m_side", 0, 2.5, 0.1
 	StaticText 	""
+	Option "$MOUSEMNU_AIMASSIST",		"cl_aimassist", "AimAssist"
 	Option "$MOUSEMNU_ALWAYSMOUSELOOK",	"freelook", "OnOff"
 	Option "$MOUSEMNU_INVERTMOUSEX",	"invertmousex", "OnOff"
 	Option "$MOUSEMNU_INVERTMOUSE",		"invertmouse", "OnOff"

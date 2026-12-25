@@ -1731,6 +1731,7 @@ void D_DoomLoop ()
 			I_StartTic ();
 			statDatabase.update();
 			D_ProcessEvents();
+			G_AimAssist();
 			D_Display ();
 #if ANDROID
 			I_PublishAndroidFrameState(); // (the menus' state for the launcher's JNA calls)

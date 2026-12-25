@@ -120,5 +120,6 @@ OptionMenu "MouseOptionsSimple" protected
 	Slider "$MOUSEMNU_SENSITIVITY_X",	"m_sensitivity_x", 0.1, 8, 0.05
 	Slider "$MOUSEMNU_SENSITIVITY_Y",	"m_sensitivity_y", 0.1, 8, 0.05
 	StaticText 	""
+	Option "$MOUSEMNU_AIMASSIST",		"cl_aimassist", "AimAssist"
 	Option "$MOUSEMNU_INVERTMOUSE",		"invertmouse", "OnOff"
 }
