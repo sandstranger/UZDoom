@@ -847,7 +847,7 @@ public:
 
 private:
 	void CreateShaders();
-	void UpdateTextures(int width, int height);
+	void UpdateTextures(int width, int height, bool halfDepth);
 
 	enum Quality
 	{

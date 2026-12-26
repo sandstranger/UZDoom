@@ -564,7 +564,7 @@ bool OpenGLFrameBuffer::ShadowMapsSupported()
 
 //==========================================================================
 //
-// The dynamic lights' shadow maps: the lights in view that changed are traced into their rows of an R32F texture
+// The dynamic lights' shadow maps: the lights in view that changed are traced into their rows of an R16F texture
 // (hw_shadowmap_texpath.h, shaders/pp/shadowmap_tex.fp), sampled by the material shaders' light functions
 //
 //==========================================================================

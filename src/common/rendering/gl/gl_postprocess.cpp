@@ -307,7 +307,8 @@ void FGLRenderer::AmbientOccludeScene(float m5, bool gbufferDone)
 	renderstate.RestartScene = !renderstate.FinalOutputToWindow && renderstate.TilePasses && mBuffers->CanRestartScene(screen->stencilValue, !gbufferDone);
 	renderstate.RestartSceneData = !gbufferDone;
 	// GLES: multisampled G-buffer attachments are resolved into textures first (the whole of them: the scissor test is
-	// off now), with the stencil of a portal's scene for its restart
+	// off now), with the stencil of a portal's scene for its restart; render-to-texture: the depth stencil where the
+	// driver loses its texture
 	mBuffers->ResolveSceneData(renderstate.RestartScene && screen->stencilValue > 0);
 	hw_postprocess.ssao.Render(&renderstate, m5, sceneWidth, sceneHeight);
 }

@@ -589,7 +589,8 @@ float sampleShadowmap(vec3 planePoint, float v)
 
 	float u = shadowDirToU(dir);
 	float dist2 = dot(dir, dir);
-	return step(dist2, texture(ShadowMap, vec2(u, v)).x);
+	float hit = texture(ShadowMap, vec2(u, v)).x;
+	return step(dist2, hit * hit);
 }
 
 float sampleShadowmapPCF(vec3 planePoint, float v)
@@ -622,7 +623,8 @@ float sampleShadowmapPCF(vec3 planePoint, float v)
 		dir = ray.xz * t;
 
 		float dist2 = dot(dir, dir);
-		sum += step(dist2, texture(ShadowMap, vec2(u, v)).x);
+		float hit = texture(ShadowMap, vec2(u, v)).x;
+		sum += step(dist2, hit * hit);
 		texelPos++;
 	}
 	return sum / (step_count * 2.0 + 1.0);

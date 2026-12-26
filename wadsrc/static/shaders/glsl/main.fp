@@ -546,7 +546,8 @@ float sampleShadowmap(vec3 planePoint, float v)
 
 	float u = shadowDirToU(dir);
 	float dist2 = dot(dir, dir);
-	return step(dist2, texture(ShadowMap, vec2(u, v)).x);
+	float hit = texture(ShadowMap, vec2(u, v)).x;
+	return step(dist2, hit * hit);
 }
 
 float sampleShadowmapPCF(vec3 planePoint, float v)
@@ -579,7 +580,8 @@ float sampleShadowmapPCF(vec3 planePoint, float v)
 		dir = ray.xz * t;
 
 		float dist2 = dot(dir, dir);
-		sum += step(dist2, texture(ShadowMap, vec2(u, v)).x);
+		float hit = texture(ShadowMap, vec2(u, v)).x;
+		sum += step(dist2, hit * hit);
 		texelPos++;
 	}
 	return sum / (step_count * 2.0 + 1.0);
@@ -880,6 +882,17 @@ mediump vec4 applyFog(mediump vec4 frag, mediump float fogfactor)
 //
 //===========================================================================
 
+// The eye space normal for the ambient occlusion in two channels: octahedral, the fold behind the surfaces that face the
+// eye; 1-255 of a byte with 128 the middle (straight walls exact), 0 for no normal (ssao.fp's DecodeNormal)
+vec2 EncodeNormal(vec3 n)
+{
+	if (dot(n, n) <= 0.01) return vec2(0.0);
+	n /= abs(n.x) + abs(n.y) + abs(n.z);
+	vec2 p = n.xy;
+	if (n.z < 0.0) p = (1.0 - abs(n.yx)) * vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
+	return (p * 127.0 + 128.0) / 255.0;
+}
+
 mediump vec3 AmbientOcclusionColor()
 {
 	float fogdist;
@@ -1034,6 +1047,6 @@ void main()
 
 #ifdef GBUFFER_PASS
 	FragFog = vec4(AmbientOcclusionColor(), 1.0);
-	FragNormal = vec4(vEyeNormal.xyz * 0.5 + 0.5, 1.0);
+	FragNormal = vec4(EncodeNormal(vEyeNormal.xyz), 0.0, 1.0);
 #endif
 }

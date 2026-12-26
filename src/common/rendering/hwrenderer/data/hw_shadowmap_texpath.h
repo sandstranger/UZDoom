@@ -5,7 +5,7 @@
 **
 ** The level's AABB tree and its lines go to RGBA32F textures (1024 texels wide; a node is 2 texels) when they change,
 ** the rows' lights to a Rows() x 1 RGBA32F texture, and shaders/pp/shadowmap_tex.fp traces only the dirty rows of
-** the R32F shadow map (IShadowMap::DirtyRows) in one instanced draw (a strip a row high per dirty row, RowsVertexShader,
+** the R16F shadow map (IShadowMap::DirtyRows) in one instanced draw (a strip a row high per dirty row, RowsVertexShader,
 ** no vertex attributes), in a render pass of its own before the main view's scene: no storage buffer, no side effect
 ** in a fragment shader, the target invalidated instead of loaded when every row in use is traced again. Nothing at all
 ** happens in a frame whose lights did not change.
@@ -73,7 +73,8 @@ struct HWShadowMapTexPath
 		width = quality;
 		glGenTextures(1, &shadowTex);
 		glBindTexture(GL_TEXTURE_2D, shadowTex);
-		glTexImage2D(GL_TEXTURE_2D, 0, GL_R32F, width, ROWS, 0, GL_RED, GL_FLOAT, nullptr);
+		// distances, not their squares (these reach past a half float's 65504 at 256 units): see shadowmap_tex.fp
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_R16F, width, ROWS, 0, GL_RED, GL_FLOAT, nullptr);
 		SetNearest();
 		glGenFramebuffers(1, &shadowFB);
 		glBindFramebuffer(GL_FRAMEBUFFER, shadowFB);

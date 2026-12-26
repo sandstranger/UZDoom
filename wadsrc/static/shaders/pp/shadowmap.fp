@@ -192,11 +192,10 @@ void main()
 		// Check if we hit any line between the light and the end position:
 		float t = rayTest(lightpos, pixelpos);
 
-		// Calculate the square distance for the hit, if any:
+		// Calculate the distance for the hit, if any:
 		vec2 delta = (pixelpos - lightpos) * t;
-		float dist2 = dot(delta, delta);
 
-		FragColor = vec4(dist2, 0.0, 0.0, 1.0);
+		FragColor = vec4(length(delta), 0.0, 0.0, 1.0);
 	}
 	else
 	{

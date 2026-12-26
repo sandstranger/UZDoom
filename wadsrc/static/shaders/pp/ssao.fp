@@ -39,19 +39,29 @@ vec3 FetchViewPos(vec2 uv)
 	return vec3((UVToViewA * uv + UVToViewB) * z, z);
 }
 
+// main.fp's EncodeNormal: zero for no normal
+vec3 DecodeNormal(vec2 e)
+{
+	if (e.x + e.y < 1.0 / 255.0) return vec3(0.0);
+	vec2 p = (e * 255.0 - 128.0) / 127.0;
+	float z = 1.0 - abs(p.x) - abs(p.y);
+	if (z < 0.0) p = (1.0 - abs(p.yx)) * vec2(p.x >= 0.0 ? 1.0 : -1.0, p.y >= 0.0 ? 1.0 : -1.0);
+	return normalize(vec3(p, z));
+}
+
 #if defined(MULTISAMPLE)
 vec3 SampleNormal(vec2 uv)
 {
 	ivec2 texSize = textureSize(NormalTexture);
 	ivec2 ipos = ivec2(uv * vec2(texSize));
-	return texelFetch(NormalTexture, ipos, SampleIndex).xyz * 2.0 - 1.0;
+	return DecodeNormal(texelFetch(NormalTexture, ipos, SampleIndex).xy);
 }
 #else
 vec3 SampleNormal(vec2 uv)
 {
 	ivec2 texSize = textureSize(NormalTexture, 0);
 	ivec2 ipos = ivec2(uv * vec2(texSize));
-	return texelFetch(NormalTexture, ipos, 0).xyz * 2.0 - 1.0;
+	return DecodeNormal(texelFetch(NormalTexture, ipos, 0).xy);
 }
 #endif
 
@@ -59,16 +69,8 @@ vec3 SampleNormal(vec2 uv)
 vec3 FetchNormal(vec2 uv)
 {
 	vec3 normal = SampleNormal(Offset + uv * Scale);
-	if (length(normal) > 0.1)
-	{
-		normal = normalize(normal);
-		normal.z = -normal.z;
-		return normal;
-	}
-	else
-	{
-		return vec3(0.0);
-	}
+	normal.z = -normal.z;
+	return normal;
 }
 
 // Compute normalized 2D direction

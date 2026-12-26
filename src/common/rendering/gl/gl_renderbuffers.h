@@ -246,6 +246,8 @@ public:
 	// MSAA without multisample textures (GLES 3.0): the multisampled G-buffer is resolved into
 	// single-sampled textures before SSAO reads it.
 	void ResolveSceneData(bool stencil = false);
+	// ... and of render-to-texture MSAA where the driver loses a depth texture's contents (gl.msrttDepthLost): only the
+	// depth stencil, out of the renderbuffer it is drawn into.
 	bool SceneDataMultisampled() const { return mSceneSamples > 1 && mMSAAMode != MSAA_RenderToTexture && !mResolveSceneData; }
 	int GetSceneSamples() const { return mSceneSamples > 1 ? mSceneSamples : 1; }
 	// Highest sample count offered for the scene (see the definition).
@@ -335,7 +337,7 @@ private:
 	PPGLFrameBuffer CreateFrameBuffer(const char *name, PPGLRenderBuffer color0, PPGLRenderBuffer color1, PPGLRenderBuffer color2, PPGLRenderBuffer depthstencil);
 	PPGLFrameBuffer CreateDepthFrameBuffer(const char *name, PPGLTexture depthstencil);
 	PPGLFrameBuffer CreateFrameBufferRTT(const char *name, PPGLTexture colorbuffer, PPGLRenderBuffer depthstencil, int samples);
-	PPGLFrameBuffer CreateFrameBufferRTT(const char *name, PPGLTexture colorbuffer0, PPGLTexture colorbuffer1, PPGLTexture colorbuffer2, PPGLTexture depthstencil, int samples);
+	PPGLFrameBuffer CreateFrameBufferRTT(const char *name, PPGLTexture colorbuffer0, PPGLTexture colorbuffer1, PPGLTexture colorbuffer2, PPGLTexture depthstencil, PPGLRenderBuffer depthstencilBuf, int samples);
 	PPGLRenderBuffer CreateRenderBufferRTT(const char *name, GLuint format, int width, int height, int samples);
 	bool CheckFrameBufferCompleteness();
 	void ClearFrameBuffer(bool stencil, bool depth);
@@ -394,6 +396,7 @@ private:
 	enum EMSAAMode { MSAA_None, MSAA_RenderToTexture, MSAA_Renderbuffers };
 	EMSAAMode mMSAAMode = MSAA_None;
 	bool mResolveSceneData = false;
+	bool mResolveSceneDepth = false;	// render-to-texture: only the depth stencil (gl.msrttDepthLost)
 	PPGLFrameBuffer mSceneFogResolveFB;
 	PPGLFrameBuffer mSceneNormalResolveFB;
 	PPGLFrameBuffer mSceneDepthResolveFB;

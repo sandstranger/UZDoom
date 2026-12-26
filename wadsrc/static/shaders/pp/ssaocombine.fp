@@ -40,6 +40,13 @@ layout(location=2) out vec4 FragNormal;
 layout(binding=2) uniform sampler2D LinearDepthTexture;	// for the depth debug view (the occlusion is R8 alone)
 #endif
 
+// gl_ssao_debug 4: the normals (main.fp's EncodeNormal) as colors
+vec3 NormalView(vec2 e)
+{
+	vec2 p = (e * 255.0 - 128.0) / 127.0;
+	return normalize(vec3(p, 1.0 - abs(p.x) - abs(p.y))) * 0.5 + 0.5;
+}
+
 void main()
 {
 	vec2 uv = Offset + TexCoord * Scale;
@@ -80,7 +87,7 @@ void main()
 	else if (DebugMode == 3)
 		FragColor = vec4(vec3(texture(LinearDepthTexture, TexCoord).x / 1000.0), 1.0);
 	else
-		FragColor = vec4(ssao.xyz, 1.0);
+		FragColor = vec4(NormalView(ssao.xy), 1.0);
 	gl_FragDepth = texelFetch(SceneDepthTexture, ipos, 0).x;
 #ifdef SCENEDATA
 	FragFog = texelFetch(SceneFogTexture, ipos, 0);
@@ -94,6 +101,6 @@ void main()
 	else if (DebugMode == 3)
 		FragColor = vec4(vec3(texture(LinearDepthTexture, TexCoord).x / 1000.0), 1.0);
 	else
-		FragColor = vec4(ssao.xyz, 1.0);
+		FragColor = vec4(NormalView(ssao.xy), 1.0);
 #endif
 }

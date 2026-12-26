@@ -132,7 +132,7 @@ void *gl_GetESProcAddress(const char *name)
 // packed depth/stencil) - a count above it is an error for that format.
 static int MaxSceneRenderbufferSamples()
 {
-	static const GLenum formats[] = { GL_RGBA8, GL_RGB10_A2, GL_DEPTH24_STENCIL8 };
+	static const GLenum formats[] = { GL_RGBA8, GL_RGB565, GL_RG8, GL_DEPTH24_STENCIL8 };	// (the G-buffer's too)
 	GLint limit = 0;
 	glGetIntegerv(GL_MAX_SAMPLES, &limit);
 	for (GLenum format : formats)
@@ -195,6 +195,7 @@ static void LoadESCapabilities()
 		{
 			gl.msrtt = 1;
 			gl.msrtt2 = CheckExtension("GL_EXT_multisampled_render_to_texture2");
+			gl.msrttDepthLost = !gl.angle && gl.modelstring && strstr(gl.modelstring, "Adreno") != nullptr;
 			glGetIntegerv(0x8D57 /* GL_MAX_SAMPLES_EXT */, &gl.msrttMaxSamples);
 		}
 	}
@@ -301,7 +302,7 @@ void gl_LoadExtensions()
 
 	gl.esphysical = gl.esversion = 0;
 	gl.msrtt = gl.msrttMaxSamples = gl.msaaMaxSamples = 0;
-	gl.msrtt2 = false;
+	gl.msrtt2 = gl.msrttDepthLost = false;
 	gl.pFramebufferTexture2DMultisample = gl.pRenderbufferStorageMultisampleRTT = nullptr;
 	gl.bufferstorage = false;
 	gl.pBufferStorage = nullptr;

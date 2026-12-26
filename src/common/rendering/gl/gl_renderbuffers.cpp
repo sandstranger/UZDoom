@@ -60,6 +60,12 @@ namespace OpenGLRenderer
 //
 //==========================================================================
 
+// The G-buffer of the ambient occlusion next to the scene's RGBA8. GLES: two bytes a pixel each instead of four - with the
+// depth stencil 12 bytes a sample in tile memory, not 16: larger tiles, fewer of them. The fog's color is only what dark
+// corners fade to (RGB565, dithered by the GPU: GL_DITHER), the normals are octahedral (EncodeNormal in main.fp).
+static GLuint SceneFogFormat() { return gl.esversion > 0 ? GL_RGB565 : GL_RGBA8; }
+static GLuint SceneNormalFormat() { return gl.esversion > 0 ? GL_RG8 : GL_RGB10_A2; }
+
 FGLRenderBuffers::FGLRenderBuffers()
 {
 	mMaxSamples = gl.msaaMaxSamples;
@@ -156,6 +162,7 @@ void FGLRenderBuffers::ClearScene()
 	DeleteRenderBuffer(mSceneDepthStencilBuf);
 	mMSAAMode = MSAA_None;
 	mResolveSceneData = false;
+	mResolveSceneDepth = false;
 	mSceneSamples = 0;
 	mSceneSharesPipeline = false;
 }
@@ -337,8 +344,8 @@ void FGLRenderBuffers::CreateScene(int width, int height, int samples, bool need
 		if (needsSceneTextures)
 		{
 			mSceneDepthStencilTex = Create2DTexture("SceneDepthStencil", GL_DEPTH24_STENCIL8, width, height);
-			mSceneFogTex = Create2DTexture("SceneFog", GL_RGBA8, width, height);
-			mSceneNormalTex = Create2DTexture("SceneNormal", GL_RGB10_A2, width, height);
+			mSceneFogTex = Create2DTexture("SceneFog", SceneFogFormat(), width, height);
+			mSceneNormalTex = Create2DTexture("SceneNormal", SceneNormalFormat(), width, height);
 			mSceneFB = CreateFrameBuffer("SceneFB", mPipelineTexture[0], {}, {}, mSceneDepthStencilTex, false);
 			mSceneDataFB = CreateFrameBuffer("SceneGBufferFB", mPipelineTexture[0], mSceneFogTex, mSceneNormalTex, mSceneDepthStencilTex, false);
 		}
@@ -463,6 +470,7 @@ PPGLTexture FGLRenderBuffers::Create2DTexture(const char *name, GLuint format, i
 	{
 	case GL_RGBA8:				dataformat = GL_RGBA; datatype = GL_UNSIGNED_BYTE; break;
 	case GL_RG8:				dataformat = GL_RG; datatype = GL_UNSIGNED_BYTE; break;
+	case GL_RGB565:				dataformat = GL_RGB; datatype = GL_UNSIGNED_SHORT_5_6_5; break;
 	case GL_R8:					dataformat = GL_RED; datatype = GL_UNSIGNED_BYTE; break;
 	case GL_RGBA16:				dataformat = GL_RGBA; datatype = GL_UNSIGNED_SHORT; break;
 	case GL_RGBA16F:			dataformat = GL_RGBA; datatype = GL_FLOAT; break;
@@ -606,8 +614,9 @@ PPGLFrameBuffer FGLRenderBuffers::CreateFrameBufferRTT(const char *name, PPGLTex
 	return fb;
 }
 
-// EXT_multisampled_render_to_texture2: every attachment a texture of its own, its samples only in tile memory
-PPGLFrameBuffer FGLRenderBuffers::CreateFrameBufferRTT(const char *name, PPGLTexture colorbuffer0, PPGLTexture colorbuffer1, PPGLTexture colorbuffer2, PPGLTexture depthstencil, int samples)
+// EXT_multisampled_render_to_texture2: every attachment a texture of its own, its samples only in tile memory (the depth
+// stencil in the renderbuffer, if there is one: gl.msrttDepthLost)
+PPGLFrameBuffer FGLRenderBuffers::CreateFrameBufferRTT(const char *name, PPGLTexture colorbuffer0, PPGLTexture colorbuffer1, PPGLTexture colorbuffer2, PPGLTexture depthstencil, PPGLRenderBuffer depthstencilBuf, int samples)
 {
 	typedef void (APIENTRY *FT2DMS)(GLenum, GLenum, GLenum, GLuint, GLint, GLsizei);
 	auto attach = (FT2DMS)gl.pFramebufferTexture2DMultisample;
@@ -620,7 +629,10 @@ PPGLFrameBuffer FGLRenderBuffers::CreateFrameBufferRTT(const char *name, PPGLTex
 		attach(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, colorbuffer1.handle, 0, samples);
 	if (colorbuffer2.handle != 0)
 		attach(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT2, GL_TEXTURE_2D, colorbuffer2.handle, 0, samples);
-	attach(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, depthstencil.handle, 0, samples);
+	if (depthstencilBuf.handle != 0)
+		glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, depthstencilBuf.handle);
+	else
+		attach(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, depthstencil.handle, 0, samples);
 	if (colorbuffer1.handle != 0)
 	{
 		static const GLenum buffers[] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2 };
@@ -831,6 +843,14 @@ void FGLRenderBuffers::BlitSceneToTexture()
 		// render pass (BindCurrentFB), binding another frame buffer here would end it.
 		if ((gl.flags & RFL_INVALIDATE_BUFFER) && mSceneFB)
 		{
+			if (mSceneBoundData && mSceneDataFB && mSceneDataFB.handle != mSceneFB.handle)
+			{
+				// the scene ended in the G-buffer (a portal after the last occlusion): its fog, normals and depth stencil
+				// are read no more, its pass would write them out as the frame buffer changes
+				glBindFramebuffer(GL_FRAMEBUFFER, mSceneDataFB.handle);
+				static const GLenum data[] = { GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2, GL_DEPTH_STENCIL_ATTACHMENT };
+				glInvalidateFramebuffer(GL_FRAMEBUFFER, 3, data);
+			}
 			glBindFramebuffer(GL_FRAMEBUFFER, mSceneFB.handle);
 			GLenum attachments[1] = { GL_DEPTH_STENCIL_ATTACHMENT };
 			glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, attachments);
@@ -859,26 +879,31 @@ void FGLRenderBuffers::BlitSceneToTexture()
 // GLES 3.0 MSAA with SSAO: there are no multisample textures, so the
 // multisampled G-buffer (color, fog, normal, depth renderbuffers) is resolved
 // attachment by attachment into single-sampled textures for the SSAO passes.
+// Render-to-texture MSAA with its depth stencil in a renderbuffer
+// (gl.msrttDepthLost): that one alone, the colors are resolved on the tile.
 //
 //==========================================================================
 
 void FGLRenderBuffers::ResolveSceneData(bool stencil)
 {
-	if (!mResolveSceneData) return;
+	if (!mResolveSceneData && !mResolveSceneDepth) return;
 	rtStatsGL.resolves++;
 
 	glBindFramebuffer(GL_READ_FRAMEBUFFER, mSceneDataFB.handle);
-	struct { GLenum attachment; GLuint target; } colors[] = {
-		{ GL_COLOR_ATTACHMENT0, mPipelineFB[mScenePipe].handle },
-		{ GL_COLOR_ATTACHMENT1, mSceneFogResolveFB.handle },
-		{ GL_COLOR_ATTACHMENT2, mSceneNormalResolveFB.handle } };
-	for (auto &c : colors)
+	if (mResolveSceneData)
 	{
-		glReadBuffer(c.attachment);
-		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, c.target);
-		glBlitFramebuffer(0, 0, mWidth, mHeight, 0, 0, mWidth, mHeight, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+		struct { GLenum attachment; GLuint target; } colors[] = {
+			{ GL_COLOR_ATTACHMENT0, mPipelineFB[mScenePipe].handle },
+			{ GL_COLOR_ATTACHMENT1, mSceneFogResolveFB.handle },
+			{ GL_COLOR_ATTACHMENT2, mSceneNormalResolveFB.handle } };
+		for (auto &c : colors)
+		{
+			glReadBuffer(c.attachment);
+			glBindFramebuffer(GL_DRAW_FRAMEBUFFER, c.target);
+			glBlitFramebuffer(0, 0, mWidth, mHeight, 0, 0, mWidth, mHeight, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+		}
+		glReadBuffer(GL_COLOR_ATTACHMENT0);
 	}
-	glReadBuffer(GL_COLOR_ATTACHMENT0);
 	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, mSceneDepthResolveFB.handle);
 	// (the stencil of a portal's scene for its restart: EndSceneRestart)
 	glBlitFramebuffer(0, 0, mWidth, mHeight, 0, 0, mWidth, mHeight, stencil ? GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT : GL_DEPTH_BUFFER_BIT, GL_NEAREST);
@@ -1288,8 +1313,8 @@ bool FGLRenderBuffers::MakeOtherScene(bool sceneData)
 		}
 		if (sceneData)
 		{
-			o.fogBuf = CreateRenderBuffer("SceneFog", GL_RGBA8, w, h, mSceneSamples);
-			o.normalBuf = CreateRenderBuffer("SceneNormal", GL_RGB10_A2, w, h, mSceneSamples);
+			o.fogBuf = CreateRenderBuffer("SceneFog", SceneFogFormat(), w, h, mSceneSamples);
+			o.normalBuf = CreateRenderBuffer("SceneNormal", SceneNormalFormat(), w, h, mSceneSamples);
 			o.dataFB = CreateFrameBuffer("SceneGBufferFB", o.multisampleBuf, o.fogBuf, o.normalBuf, o.depthStencilBuf);
 		}
 	}
@@ -1300,17 +1325,18 @@ bool FGLRenderBuffers::MakeOtherScene(bool sceneData)
 		CreatePipelineTexture(other);
 		if (!o.fb)
 		{
-			o.depthStencilTex = Create2DTexture("SceneDepthStencil", GL_DEPTH24_STENCIL8, w, h);
+			if (mResolveSceneDepth) o.depthStencilBuf = CreateRenderBufferRTT("SceneDepthStencil", GL_DEPTH24_STENCIL8, w, h, mSceneSamples);
+			else o.depthStencilTex = Create2DTexture("SceneDepthStencil", GL_DEPTH24_STENCIL8, w, h);
 			o.fb = mMSAAMode == MSAA_RenderToTexture
-				? CreateFrameBufferRTT("SceneFB", mPipelineTexture[other], {}, {}, o.depthStencilTex, mSceneSamples)
+				? CreateFrameBufferRTT("SceneFB", mPipelineTexture[other], {}, {}, o.depthStencilTex, o.depthStencilBuf, mSceneSamples)
 				: CreateFrameBuffer("SceneFB", mPipelineTexture[other], {}, {}, o.depthStencilTex, false);
 		}
 		if (sceneData)
 		{
-			o.fogTex = Create2DTexture("SceneFog", GL_RGBA8, w, h);
-			o.normalTex = Create2DTexture("SceneNormal", GL_RGB10_A2, w, h);
+			o.fogTex = Create2DTexture("SceneFog", SceneFogFormat(), w, h);
+			o.normalTex = Create2DTexture("SceneNormal", SceneNormalFormat(), w, h);
 			o.dataFB = mMSAAMode == MSAA_RenderToTexture
-				? CreateFrameBufferRTT("SceneGBufferFB", mPipelineTexture[other], o.fogTex, o.normalTex, o.depthStencilTex, mSceneSamples)
+				? CreateFrameBufferRTT("SceneGBufferFB", mPipelineTexture[other], o.fogTex, o.normalTex, o.depthStencilTex, o.depthStencilBuf, mSceneSamples)
 				: CreateFrameBuffer("SceneGBufferFB", mPipelineTexture[other], o.fogTex, o.normalTex, o.depthStencilTex, false);
 		}
 		glBindTexture(GL_TEXTURE_2D, textureBinding);
@@ -1353,7 +1379,9 @@ void FGLRenderBuffers::SwapSceneSets()
 	}
 	else
 	{
-		std::swap(mSceneDepthStencilTex, o.depthStencilTex);
+		// (a depth stencil in renderbuffers: both sets' are blitted into the one texture)
+		if (mResolveSceneDepth) std::swap(mSceneDepthStencilBuf, o.depthStencilBuf);
+		else std::swap(mSceneDepthStencilTex, o.depthStencilTex);
 		std::swap(mSceneFogTex, o.fogTex);
 		std::swap(mSceneNormalTex, o.normalTex);
 		mScenePipe = 1 - mScenePipe;
@@ -2098,13 +2126,20 @@ void FGLRenderBuffers::CreateSceneES(int width, int height, int samples, bool ne
 	{
 		int s = V_MultisampleCount(samples, gl.msrttMaxSamples);
 		mSceneDepthStencilTex = Create2DTexture("SceneDepthStencil", GL_DEPTH24_STENCIL8, width, height);
-		mSceneFogTex = Create2DTexture("SceneFog", GL_RGBA8, width, height);
-		mSceneNormalTex = Create2DTexture("SceneNormal", GL_RGB10_A2, width, height);
-		mSceneFB = CreateFrameBufferRTT("SceneFB", mPipelineTexture[0], {}, {}, mSceneDepthStencilTex, s);
-		mSceneDataFB = CreateFrameBufferRTT("SceneGBufferFB", mPipelineTexture[0], mSceneFogTex, mSceneNormalTex, mSceneDepthStencilTex, s);
+		mSceneFogTex = Create2DTexture("SceneFog", SceneFogFormat(), width, height);
+		mSceneNormalTex = Create2DTexture("SceneNormal", SceneNormalFormat(), width, height);
+		// the depth stencil texture itself, or a renderbuffer it is blitted from before something reads it (ResolveSceneData)
+		if (gl.msrttDepthLost)
+		{
+			mSceneDepthStencilBuf = CreateRenderBufferRTT("SceneDepthStencil", GL_DEPTH24_STENCIL8, width, height, s);
+			mSceneDepthResolveFB = CreateDepthFrameBuffer("SceneDepthResolveFB", mSceneDepthStencilTex);
+		}
+		mSceneFB = CreateFrameBufferRTT("SceneFB", mPipelineTexture[0], {}, {}, mSceneDepthStencilTex, mSceneDepthStencilBuf, s);
+		mSceneDataFB = CreateFrameBufferRTT("SceneGBufferFB", mPipelineTexture[0], mSceneFogTex, mSceneNormalTex, mSceneDepthStencilTex, mSceneDepthStencilBuf, s);
 		if (mSceneFB && mSceneDataFB)
 		{
 			mMSAAMode = MSAA_RenderToTexture;
+			mResolveSceneDepth = gl.msrttDepthLost;
 			mSceneSamples = s;
 			mSceneSharesPipeline = true;	// (see the branch below)
 			return;
@@ -2143,13 +2178,13 @@ void FGLRenderBuffers::CreateSceneES(int width, int height, int samples, bool ne
 		if (needsSceneTextures)
 		{
 			mResolveSceneData = true;
-			mSceneFogBuf = CreateRenderBuffer("SceneFog", GL_RGBA8, width, height, samples);
-			mSceneNormalBuf = CreateRenderBuffer("SceneNormal", GL_RGB10_A2, width, height, samples);
+			mSceneFogBuf = CreateRenderBuffer("SceneFog", SceneFogFormat(), width, height, samples);
+			mSceneNormalBuf = CreateRenderBuffer("SceneNormal", SceneNormalFormat(), width, height, samples);
 			mSceneDataFB = CreateFrameBuffer("SceneGBufferFB", mSceneMultisampleBuf, mSceneFogBuf, mSceneNormalBuf, mSceneDepthStencilBuf);
 			// single-sampled copies read by SSAO
 			mSceneDepthStencilTex = Create2DTexture("SceneDepthStencil", GL_DEPTH24_STENCIL8, width, height);
-			mSceneFogTex = Create2DTexture("SceneFog", GL_RGBA8, width, height);
-			mSceneNormalTex = Create2DTexture("SceneNormal", GL_RGB10_A2, width, height);
+			mSceneFogTex = Create2DTexture("SceneFog", SceneFogFormat(), width, height);
+			mSceneNormalTex = Create2DTexture("SceneNormal", SceneNormalFormat(), width, height);
 			mSceneFogResolveFB = CreateFrameBuffer("SceneFogResolveFB", mSceneFogTex);
 			mSceneNormalResolveFB = CreateFrameBuffer("SceneNormalResolveFB", mSceneNormalTex);
 			mSceneDepthResolveFB = CreateDepthFrameBuffer("SceneDepthResolveFB", mSceneDepthStencilTex);
@@ -2200,7 +2235,7 @@ size_t GLRenderTargetPool::TextureBytes(int width, int height, GLuint format)
 	switch (format)
 	{
 	case GL_R8:				bpp = 1; break;
-	case GL_RG8: case GL_R16F:	bpp = 2; break;
+	case GL_RG8: case GL_R16F: case GL_RGB565:	bpp = 2; break;
 	case GL_RGBA16F: case GL_RG32F: case GL_RGBA16: case GL_RGBA16_SNORM: bpp = 8; break;
 	case GL_RGBA32F:		bpp = 16; break;
 	default:				bpp = 4; break;

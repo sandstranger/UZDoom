@@ -26,7 +26,7 @@
 #include "hwrenderer/postprocessing/hw_postprocess.h"
 
 /*
-	The 1D shadow maps are stored in a 1024x1024 texture as float depth values (R32F).
+	The 1D shadow maps are stored in a 1024x1024 texture as float distances (R32F).
 
 	Each line in the texture is assigned to a single light. For example, to grab depth values for light 20
 	the fragment shader (main.fp) needs to sample from row 20. That is, the V texture coordinate needs

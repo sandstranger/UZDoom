@@ -147,7 +147,7 @@ namespace OpenGLESRenderer
 		bool lightmapArrays;
 		int lightmapUnit;		// the (first) unit
 		int lightmapUnitCount;
-		// the dynamic lights' shadow maps (hw_shadowmap_texpath.h; GLES 3.2 mode / desktop GL 3.3): an R32F target,
+		// the dynamic lights' shadow maps (hw_shadowmap_texpath.h; GLES 3.2 mode / desktop GL 3.3): an R16F target,
 		// texelFetch, a unit of their own below the lightmaps' (the material layers have 0-11)
 		bool shadowMaps;
 		// the fragment shaders' uniforms have room for a surface's light grid after its lights (FDynLightData::BuildGrid)

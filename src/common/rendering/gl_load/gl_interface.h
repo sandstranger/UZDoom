@@ -51,6 +51,11 @@ struct RenderContext
 	int msrtt;				// multisampled render-to-texture: 0 none, 1 EXT, 2 IMG
 	int msrttMaxSamples;
 	bool msrtt2;			// EXT_multisampled_render_to_texture2: every color attachment and depth stencil textures too
+	// Qualcomm's own GLES driver never writes the depth and stencil of a TEXTURE drawn with samples on the tile (texture2)
+	// to memory: whatever reads it afterwards - a shader, a blit, the next pass - gets garbage, uncompressed (Adreno 830,
+	// V@0800.80). A renderbuffer of the first extension is right there, and a blit makes a texture of it, compressed (UBWC).
+	// ANGLE on the same GPU is right with either.
+	bool msrttDepthLost;
 	void *pFramebufferTexture2DMultisample;	// glFramebufferTexture2DMultisample{EXT,IMG}
 	void *pRenderbufferStorageMultisampleRTT;	// glRenderbufferStorageMultisample{EXT,IMG} (the RTT-compatible one)
 	int msaaMaxSamples;		// multisampled renderbuffers: highest count every scene format supports

@@ -129,7 +129,9 @@ void main()
 		vec2 pixelpos = light.xy + raydir * radius;
 		float t = rayTest(light.xy, pixelpos);
 		vec2 delta = (pixelpos - light.xy) * t;
-		FragColor = vec4(dot(delta, delta), 0.0, 0.0, 1.0);
+		// the hit's distance in a half float: a 1024th longer, the step it may be cut down by, so that a wall is never
+		// nearer in it than it is and shadows itself
+		FragColor = vec4(length(delta) * (1.0 + 1.0 / 1024.0), 0.0, 0.0, 1.0);
 	}
 	else
 	{

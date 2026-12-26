@@ -981,9 +981,10 @@ void PPAmbientOcclusion::CreateShaders()
 	LastQuality = gl_ssao;
 }
 
-void PPAmbientOcclusion::UpdateTextures(int width, int height)
+void PPAmbientOcclusion::UpdateTextures(int width, int height, bool halfDepth)
 {
-	if ((width <= 0 || height <= 0) || (width == LastWidth && height == LastHeight))
+	const PixelFormat depthFormat = halfDepth ? PixelFormat::R16f : PixelFormat::R32f;
+	if ((width <= 0 || height <= 0) || (width == LastWidth && height == LastHeight && depthFormat == LinearDepthTexture.Format))
 		return;
 
 	// a quarter of the scene a side (it was half): the occlusion is soft and blurred along the depth, and every pass
@@ -992,9 +993,11 @@ void PPAmbientOcclusion::UpdateTextures(int width, int height)
 	AmbientWidth = (width + 3) / 4;
 	AmbientHeight = (height + 3) / 4;
 
-	LinearDepthTexture = { AmbientWidth, AmbientHeight, PixelFormat::R32f };
-	// the occlusion alone (R8, a quarter of the bytes of the Rg16f that also carried a half float copy of the linear
-	// depth): the blurs read that depth from LinearDepthTexture itself, the same texel at its full precision
+	// Tile-based GPUs: half floats, every occlusion sample and blur tap reads it. Their step is a 2048th of the distance or
+	// less, which the bias (gl_ssao_bias) hides: a flat wall stays clean.
+	LinearDepthTexture = { AmbientWidth, AmbientHeight, depthFormat };
+	// the occlusion alone (R8, a quarter of the bytes of the Rg16f that also carried a copy of the linear depth): the
+	// blurs read that depth from LinearDepthTexture itself, the same texel
 	Ambient0 = { AmbientWidth, AmbientHeight, PixelFormat::R8 };
 	Ambient1 = { AmbientWidth, AmbientHeight, PixelFormat::R8 };
 
@@ -1010,7 +1013,7 @@ void PPAmbientOcclusion::Render(PPRenderState *renderstate, float m5, int sceneW
 	}
 
 	CreateShaders();
-	UpdateTextures(sceneWidth, sceneHeight);
+	UpdateTextures(sceneWidth, sceneHeight, renderstate->TilePasses);
 
 	float bias = gl_ssao_bias;
 	float aoRadius = gl_ssao_radius;

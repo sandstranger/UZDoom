@@ -50,5 +50,5 @@ void main()
 	float depth = normalizeDepth(texelFetch(ColorTexture, ipos, 0).a != 0.0 ? texelFetch(DepthTexture, ipos, 0).x : 1.0);
 #endif
 
-	FragColor = vec4(depth, 0.0, 0.0, 1.0);
+	FragColor = vec4(min(depth, 65000.0), 0.0, 0.0, 1.0);	// (a half float ends at 65504, the far plane is at 65536)
 }
